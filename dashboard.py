@@ -793,7 +793,7 @@ def _set_language(lang: str):
     cfg["language"] = lang
     _save_app_config(cfg)
 UPLOAD_DIR       = os.path.join(BASE_DIR, "uploads")
-MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024
+MAX_UPLOAD_SIZE_BYTES = 64 * 1024 * 1024  # RouterOS .npk packages are ~20 MiB
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # ─────────────────────────────────────────────────────────────────

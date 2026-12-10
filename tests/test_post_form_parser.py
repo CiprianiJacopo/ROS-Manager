@@ -98,6 +98,18 @@ class PostFormParserTests(unittest.TestCase):
             PARSER["_parse_post_form"](io.BytesIO(b""), headers, 0)
         self.assertEqual(raised.exception.status, 411)
 
+    def test_upload_limit_fits_routeros_packages(self):
+        # /upload_npk shares this limit; RouterOS system packages are ~20 MiB.
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"), filename=str(SOURCE))
+        limit = next(
+            ast.literal_eval(node.value) if isinstance(node.value, ast.Constant)
+            else eval(compile(ast.Expression(node.value), str(SOURCE), "eval"))
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(getattr(t, "id", "") == "MAX_UPLOAD_SIZE_BYTES" for t in node.targets)
+        )
+        self.assertGreaterEqual(limit, 32 * 1024 * 1024)
+
     def test_rejects_invalid_content_length_headers(self):
         for value in ("", "-1", "1.5", "1, 1", "１２"):
             with self.subTest(value=value):
