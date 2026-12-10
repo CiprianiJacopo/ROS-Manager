@@ -57,8 +57,12 @@ from collections import deque
 from datetime import datetime
 import urllib.parse
 import paramiko
-import cgi
 import io as _io
+import tempfile as _tempfile
+from email.message import Message as _EmailMessage
+from email.parser import BytesParser as _BytesParser
+from email.policy import default as _email_policy
+from html import escape as _esc
 from http.server import ThreadingHTTPServer
 try:
     import pyotp, segno
@@ -221,6 +225,8 @@ _T_EN: dict = {
     "Site Manager": "Site Manager", "Network Discovery": "Network Discovery",
     "Statistiche": "Statistics", "Carica Script": "Upload Script",
     "Guida": "Guide",
+    "Nessun aggiornamento scaricato — esegui prima il download": "No downloaded update — run Download first",
+    "Update avviato — il router si riavvierà": "Update started — the router will reboot",
     "Funzioni, ruoli e istruzioni rapide": "Features, roles and quick instructions",
     "Credential Manager": "Credential Manager", "Backup Manager": "Backup Manager",
     "Utenti": "Users", "Riavvia": "Restart", "Logout": "Logout",
@@ -298,7 +304,7 @@ _T_EN: dict = {
     # ── Login ────────────────────────────────────────────────
     "Accesso": "Login", "ROSM — Accesso": "ROSM — Login",
     "Username": "Username", "Password": "Password",
-    "Accedi →": "Sign in →", "Sessione 24h": "Session 24h",
+    "Accedi →": "Sign in →",
     "Credenziali non valide. Riprova.": "Invalid credentials. Try again.",
     "Accesso negato: richiesto ruolo Admin": "Access denied: Admin role required",
     "Password dimenticata?": "Forgot password?",
@@ -319,7 +325,7 @@ _T_EN: dict = {
     "Stato": "Status", "Nome": "Name", "IP": "IP", "Modello": "Model",
     "Versione": "Version", "Uptime": "Uptime", "Tag": "Tags",
     "Sito": "Site", "Porte Aperte": "Open Ports",
-    "Ultimo Online": "Last Online", "SSH": "SSH", "Azioni": "Actions",
+    "SSH": "SSH", "Azioni": "Actions",
     "ONLINE": "ONLINE", "OFFLINE": "OFFLINE",
     "Credenziali SSH mancanti — clicca per configurare": "SSH credentials missing — click to configure",
     "Modifica credenziali SSH": "Edit SSH credentials",
@@ -328,14 +334,12 @@ _T_EN: dict = {
     "Cerca…": "Search…", "IP…": "IP…", "Nome…": "Name…",
     "Modello…": "Model…", "Tag/Gruppo…": "Tag/Group…", "Sito…": "Site…",
     "Pulisci filtri": "Clear filters",
-    "Esci": "Log out",
     "Ping tutti i router": "Ping all routers",
     "SSH su tutti: nome, modello, versione": "SSH all: name, model, version",
     "Esporta tabella visibile come CSV": "Export visible table as CSV",
     "Attiva Real Time Monitoring (1 ping/sec)": "Enable Real Time Monitoring (1 ping/sec)",
     "Real Time Monitoring attivo — clicca per disattivare": "Real Time Monitoring active — click to disable",
     "RTM Attivo": "RTM Active",
-    "Ricarica la pagina per aggiornare l'elenco": "Reload the page to refresh the list",
     "Clicca per rimuovere": "Click to remove",
     "Clicca per aggiungere": "Click to add",
     "Elimina tag predefinito": "Remove preset tag",
@@ -414,7 +418,6 @@ _T_EN: dict = {
     "Password SSH": "SSH Password",
     "Nessun set credenziali.": "No credential sets.",
     "Utilizzo": "Usage", "Credenziali": "Credentials",
-    "Assegnazione ai Siti": "Site Assignment",
     "Credenziali assegnate": "Assigned credentials",
     "Nessun sito configurato.": "No sites configured.",
     "-- Credenziali del singolo router --": "-- Single router credentials --",
@@ -612,6 +615,22 @@ _T_EN: dict = {
         "Select a credential set or enter username and password before adding devices.",
     "dispositivi aggiunti": "devices added",
     "→ Vai alla lista": "→ Go to list",
+    "→ Vai al Site Manager": "→ Go to Site Manager",
+    "Avvio scansione…": "Starting scan…",
+    "Scansionati": "Scanned",
+    "Errore sconosciuto": "Unknown error",
+    "— Completato": "— Completed",
+    "Avviato…": "Started…",
+    "Errore aggiornamento archivio:": "Error refreshing archive:",
+    "Rilevato backup in corso — attendo il completamento…": "Backup already running — waiting for it to finish…",
+    "Risultati dell'ultimo backup:": "Results of the last backup:",
+    "Avvio backup richiesto…": "Backup start requested…",
+    "Avvio…": "Starting…",
+    "precedente:": "previous:",
+    "(riga ": "(line ",
+    "Errore JS:": "JS error:",
+    "'sconosciuto'": "'unknown'",
+    "Nome colonna (es. Free RAM)": "Column name (e.g. Free RAM)",
     "Aggiorna SSH": "Refresh SSH",
     "Avvia un ping": "Run ping",
     "Ping massivo": "Bulk ping",
@@ -630,7 +649,6 @@ _T_EN: dict = {
     "Nessun log disponibile.": "No logs available.",
     # ── Home page cards ───────────────────────────────────────
     "sedi configurate": "sites configured",
-    "archivi salvati": "archives saved",
     "Gestisci accessi e ruoli": "Manage access and roles",
     "Scansiona la rete per trovare router RouterOS": "Scan the network to find RouterOS routers",
     "Gestisci sedi e topologia di rete": "Manage sites and network topology",
@@ -768,6 +786,101 @@ _T_EN: dict = {
     "creds: predefinite": "creds: default",
     "Ricarica la pagina per aggiornare l'elenco": "Reload the page to update the list",
     "Dimensione totale": "Total size",
+    # ── API / server messages (wrapped in T() at the call site) ──
+    "Subnet non valida": "Invalid subnet",
+    "Subnet mancante": "Subnet is missing",
+    "IP mancante": "IP is missing",
+    "JSON non valido nel body": "Invalid JSON in request body",
+    "colonna non trovata": "Column not found",
+    "nome richiesto": "Name is required",
+    "sede non trovata": "Site not found",
+    "ips deve essere una lista": "ips must be a list",
+    "Backup già in corso": "A backup is already running",
+    "File non valido": "Invalid file",
+    "nome, username e password richiesti": "Name, username and password are required",
+    "Codice di recupero non valido.": "Invalid recovery code.",
+    "Set non trovato.": "Set not found.",
+    "Endpoint non trovato": "Endpoint not found",
+    "Nessun router selezionato": "No router selected",
+    "Nessun file selezionato": "No file selected",
+    "Credenziali SSH non configurate": "SSH credentials are not configured",
+    "Update avviato — il router si riavvierà": "Update started — the router will reboot",
+    "Download completato — pronto per installazione": "Download complete — ready to install",
+    "Pacchetto caricato — riavvio in corso": "Package uploaded — rebooting",
+    "Dati aziende non validi": "Invalid company data",
+    "Nessun router trovato per le aziende selezionate": "No routers found for the selected companies",
+    "Riavvio in corso…": "Restarting…",
+    "Aggiornamento fallito:": "Update failed:",
+    "File scaricato troppo piccolo": "Downloaded file is too small",
+    "aggiornamento annullato": "update cancelled",
+    "Campo 'version' mancante in version.json. "
+    "Verifica che il repo contenga il file version.json corretto.":
+        "The 'version' field is missing from version.json. "
+        "Check that the repository contains the correct version.json file.",
+    "version.json non valido o non trovato. "
+    "Assicurati che il file esista nel repository e sia JSON valido.":
+        "version.json is invalid or was not found. "
+        "Make sure the file exists in the repository and contains valid JSON.",    "non corretta.": "is incorrect.",
+    "Prima versione distribuita ufficialmente: licenza GPLv3, repository pubblico su GitHub, pacchetti scaricabili da chiunque tramite GitHub Releases.":
+        "First official release: GPLv3 license, public GitHub repository, packages that anyone can download from GitHub Releases.",
+    # ── Page-wide JS / UI strings ────────────────────────────
+    "Seleziona un file.": "Select a file.",
+    "Seleziona un file .rsc.": "Select an .rsc file.",
+    "Inserisci username.": "Enter a username.",
+    "Inserisci password.": "Enter a password.",
+    "Connessione…": "Connecting…",
+    "Credenziali mancanti per": "Missing credentials for",
+    "router  OK": "routers  OK",
+    "Nessuna colonna personalizzata": "No custom columns",
+    "Inserisci nome e comando SSH": "Enter a name and SSH command",
+    "Rimuovere questa colonna?": "Remove this column?",
+    "Seleziona almeno un router.": "Select at least one router.",
+    "Invio richiesta…": "Sending request…",
+    "router selezionati": "routers selected",
+    "Seleziona almeno un device.": "Select at least one device.",
+    "Seleziona una sede.": "Select a site.",
+    "Nome obbligatorio.": "Name is required.",
+    "-- Seleziona sede --": "-- Select site --",
+    "Inserisci una subnet.": "Enter a subnet.",
+    "Completato —": "Completed —",
+    "dispositivi trovati su": "devices found on",
+    "' trovati'": "' found'",
+    "Seleziona un'azienda.": "Select a company.",
+    "0 siti · 0 router": "0 sites · 0 routers",
+    "Nessun dispositivo selezionato.": "No device selected.",
+    "Set credenziali non trovato.": "Credential set not found.",
+    "risposta non valida": "invalid response",
+    "Errore di rete:": "Network error:",
+    "Credenziali: automatiche (sito / router)": "Credentials: automatic (site / router)",
+    "Nessun router ONLINE nel target selezionato — operazione annullata.":
+        "No ONLINE routers in the selected target — operation cancelled.",
+    "tutti i router ONLINE (": "all ONLINE routers (",
+    "Il server ha rifiutato la richiesta:": "The server rejected the request:",
+    "errore sconosciuto": "unknown error",
+    "Nessun router raggiunto (0 target online).": "No routers reached (0 targets online).",
+    "Errore durante il polling:": "Polling error:",
+    "Backup completato con successo:": "Backup completed successfully:",
+    "Backup fallito: 0/": "Backup failed: 0/",
+    "' completati'": "' complete'",
+    "' completati</strong>'": "' complete</strong>'",
+    "Backup parziale:": "Partial backup:",
+    "Lascia copia del backup anche sul router": "Also keep a copy of the backup on the router",
+    "Creane uno nel Credential Manager →": "Create one in the Credential Manager →",
+    "Creane uno nel Credential Manager": "Create one in the Credential Manager",
+    "Rivela credenziali con recovery code": "Reveal credentials with recovery code",
+    "L'utente": "User",
+    "non ha i permessi per questa azione.": "does not have permission to perform this action.",
+    "(tu)": "(you)",
+    "es. utente1": "e.g. user1",
+    "Nessun sito": "No site",
+    "Automatico: usa le credenziali del sito o del router": "Automatic: use the site or router credentials",
+    "Esegui lo script subito dopo il caricamento": "Run the script right after upload",
+    "REAL TIME MONITORING ATTIVO": "REAL TIME MONITORING ACTIVE",
+    "Disattiva e scarica": "Deactivate and download",
+    "Utenti creati (prima esecuzione):": "Users created (first run):",
+    "errore non catturato:": "uncaught error:",
+    "Backup completo (show-sensitive — include password e chiavi)":
+        "Full backup (show-sensitive — includes passwords, keys, etc.)",
     # ── Keep some already-correct English strings (no-op) ────
     "Home": "Home", "Dashboard": "Dashboard",
     "Network Discovery": "Network Discovery",
@@ -775,6 +888,18 @@ _T_EN: dict = {
     "Backup Manager": "Backup Manager",
     "Site Manager": "Site Manager",
     "Credential Manager": "Credential Manager",
+    "Chiave SSH": "SSH key",
+    "Chiave privata": "Private key",
+    "Chiave pubblica": "Public key",
+    "Impronta chiave": "Key fingerprint",
+    "Passphrase (opzionale)": "Passphrase (optional)",
+    "Incolla o carica una chiave privata.": "Paste or upload a private key.",
+    "File troppo grande per una chiave privata.": "File is too large to be a private key.",
+    "La chiave privata non viene mai mostrata.": "The private key is never displayed.",
+    "Importa la chiave pubblica sul router: /user ssh-keys import public-key-file=... user=...":
+        "Import the public key on the router: /user ssh-keys import public-key-file=... user=...",
+    "Una chiave senza passphrase e protetta solo dalla cifratura di questa applicazione.":
+        "A key without a passphrase is protected only by this application's encryption.",
 }
 
 def T(s: str) -> str:
@@ -783,6 +908,59 @@ def T(s: str) -> str:
         return s
     return _T_EN.get(s, s)
 
+# Activity-log messages carry embedded values, so they are matched as patterns
+# at display time (stored entries stay as written). Order does not matter:
+# each pattern must match the whole message.
+_LOG_PATTERNS = [
+    (r"Connessione SSH avviata", "SSH connection started"),
+    (r"Dati aggiornati — modello: (.*), ROS: (.*), uptime: (.*)",
+     r"Data updated — model: \1, ROS: \2, uptime: \3"),
+    (r"Errore SSH: (.*)", r"SSH error: \1"),
+    (r"Output vuoto o troppo corto", "Empty or too-short output"),
+    (r"Backup salvato: (.*) \(([\d,.]+) bytes\)( \[cifrato\])?",
+     lambda m: f"Backup saved: {m.group(1)} ({m.group(2)} bytes)"
+               + (" [encrypted]" if m.group(3) else "")),
+    (r"Errore backup: (.*)", r"Backup error: \1"),
+    (r"Backup avviato — (\d+) router target", r"Backup started — \1 target routers"),
+    (r"Backup completato — (\d+) OK, (\d+) errori su (\d+)",
+     r"Backup completed — \1 OK, \2 errors out of \3"),
+    (r"Scheduler: backup in corso \(avviato manualmente\) — salto il ciclo automatico",
+     "Scheduler: manual backup in progress — skipping the automatic cycle"),
+    (r"Scheduler: avvio ciclo automatico — (\d+) router ONLINE",
+     r"Scheduler: starting automatic cycle — \1 ONLINE routers"),
+    (r"Scheduler: errore non catturato — (.*)", r"Scheduler: uncaught error — \1"),
+    (r"Ping avviato — (\d+) dispositivi", r"Ping started — \1 devices"),
+    (r"Ping completato — (\d+) ONLINE, (\d+) OFFLINE su (\d+)",
+     r"Ping completed — \1 ONLINE, \2 OFFLINE out of \3"),
+    (r"Canale aggiornamenti impostato su '(.*)' da '(.*)'\.",
+     r"Update channel set to '\1' by '\2'."),
+    (r"Real Time Monitoring (attivato|disattivato) da '(.*)'",
+     lambda m: f"Real Time Monitoring {'enabled' if m.group(1) == 'attivato' else 'disabled'}"
+               f" by '{m.group(2)}'"),
+    (r"Riavvio applicazione richiesto da '(.*)' \(ruolo: (.*)\)",
+     r"Application restart requested by '\1' (role: \2)"),
+    (r"Aggiornamento a v(\S+) installato da '(.*)'\. Backup: (.*)",
+     r"Updated to v\1, installed by '\2'. Backup: \3"),
+    (r"RouterOS upgrade install avviato su (.*)", r"RouterOS upgrade install started on \1"),
+    (r"RouterOS download avviato su (.*)", r"RouterOS download started on \1"),
+    (r"RouterOS install \(riavvio\) avviato su (.*)", r"RouterOS install (reboot) started on \1"),
+    (r"ROSM v(\S+) riavviato su porta 8080 \(richiesto da: '(.*)'\)",
+     r"ROSM v\1 restarted on port 8080 (requested by: '\2')"),
+    (r"ROSM v(\S+) avviato su porta 8080", r"ROSM v\1 started on port 8080"),
+    (r"Bind su (.*) fallito — (.*)", r"Bind on \1 failed — \2"),
+]
+_LOG_PATTERNS_RE = [(re.compile(p, re.S), r) for p, r in _LOG_PATTERNS]
+
+def _translate_log_msg(msg: str) -> str:
+    """Translate a stored Italian activity-log message when the UI is not Italian."""
+    if LANGUAGE == "it" or not isinstance(msg, str):
+        return msg
+    for rx, repl in _LOG_PATTERNS_RE:
+        m = rx.fullmatch(msg)
+        if m:
+            return repl(m) if callable(repl) else m.expand(repl)
+    return msg
+
 def _set_language(lang: str):
     global LANGUAGE
     LANGUAGE = lang
@@ -790,6 +968,7 @@ def _set_language(lang: str):
     cfg["language"] = lang
     _save_app_config(cfg)
 UPLOAD_DIR       = os.path.join(BASE_DIR, "uploads")
+MAX_UPLOAD_SIZE_BYTES = 64 * 1024 * 1024  # RouterOS .npk packages are ~20 MiB
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # ─────────────────────────────────────────────────────────────────
@@ -1006,29 +1185,29 @@ def device_remove(ip):
             return True
         return False
 
-def _get_device_creds(ip):
-    """Return (ssh_user, ssh_password) for a device.
+def _get_device_credential(ip) -> dict:
+    """Return the credential object for a device.
     Priority: named credential_id → per-device ssh_user/pass → site credential."""
     dev = DEVICES.get(ip, {})
     # 1. Named credential set assigned to device
     cred_id = dev.get("credential_id", "")
     if cred_id:
-        user, passwd = _resolve_cred_id(cred_id)
-        if user:
-            return user, passwd
-    # 2. Legacy per-device credentials
+        cred = _resolve_credential(cred_id)
+        if cred["username"]:
+            return cred
+    # 2. Legacy per-device credentials (password only)
     user   = dev.get("ssh_user", "") or ""
     enc    = dev.get("ssh_pass_enc", "") or ""
     passwd = _decrypt(enc) if enc else ""
     if user and passwd:
-        return user, passwd
+        return _make_credential(user, passwd)
     # 3. Site credential set
     site_id = dev.get("site_id", "")
     if site_id:
-        user, passwd = _get_creds_for_site(site_id)
-        if user:
-            return user, passwd
-    return "", ""
+        cred = _get_credential_for_site(site_id)
+        if cred["username"]:
+            return cred
+    return _make_credential()
 
 def _device_has_creds(ip):
     """True if the device has credentials configured (named set or per-device)."""
@@ -1173,7 +1352,7 @@ def _get_mac_from_arp(ip: str) -> str:
     """Read the MAC address for an IP from the OS ARP cache."""
     # macOS: subprocess.check_output() forks the multi-threaded server process,
     # which can crash (see _tcp_reachable). Skip there; RouterOS devices still
-    # get their MAC via SSH (_ssh_connect_creds) when credentials are set.
+    # get their MAC via SSH (_ssh_connect_cred) when credentials are set.
     if sys.platform != "darwin":
         try:
             arp_flag = "-a" if _IS_WINDOWS else "-n"
@@ -1239,7 +1418,7 @@ def _tcp_reachable(ip: str, timeout: float = 2.0) -> bool:
             pass
     return False
 
-def fingerprint_host(ip, ssh_user=None, ssh_pass=None, timeout=1.5):
+def fingerprint_host(ip, cred=None, timeout=1.5):
     """Fingerprint a host: ping → ports → SSH banner → HTTP → reverse DNS."""
     result = {
         "ip": ip, "responding": False,
@@ -1341,9 +1520,9 @@ def fingerprint_host(ip, ssh_user=None, ssh_pass=None, timeout=1.5):
     # /system identity instead of Unix hostname commands.
     if 22 in open_ports:
         # If RouterOS and credentials provided → fetch identity/model/mac
-        if result["device_type"] == "routeros" and ssh_user and ssh_pass:
+        if result["device_type"] == "routeros" and _cred_usable(cred):
             try:
-                ssh = _ssh_connect_creds(ip, ssh_user, ssh_pass)
+                ssh = _ssh_connect_cred(ip, cred)
                 identity = _exec(ssh, ":put [/system identity get name]")
                 model    = (_exec(ssh, ":put [/system routerboard get model]")
                             or _exec(ssh, ":put [/system resource get board-name]"))
@@ -1357,11 +1536,11 @@ def fingerprint_host(ip, ssh_user=None, ssh_pass=None, timeout=1.5):
                 pass
 
         # Generic SSH: try to get hostname for non-RouterOS devices
-        if result["device_type"] != "routeros" and ssh_user and ssh_pass:
+        if result["device_type"] != "routeros" and _cred_usable(cred):
             for cmd in ["hostname -s", "hostname", "cat /etc/hostname",
                         "uname -n", "sysctl kern.hostname | awk '{print $2}'"]:
                 try:
-                    ssh = _ssh_connect_creds(ip, ssh_user, ssh_pass)
+                    ssh = _ssh_connect_cred(ip, cred)
                     out = _exec(ssh, cmd)
                     ssh.close()
                     if out and len(out.strip()) > 0 and "\n" not in out.strip():
@@ -1443,14 +1622,13 @@ def fingerprint_host(ip, ssh_user=None, ssh_pass=None, timeout=1.5):
 
     return result
 
-def start_scan_job(subnet_str, ssh_user, ssh_pass_enc, group_name):
+def start_scan_job(subnet_str, cred, group_name):
     try:
         net   = ipaddress.ip_network(subnet_str, strict=False)
         hosts = list(net.hosts())
     except ValueError:
         return None, "Subnet non valida"
 
-    ssh_pass = _decrypt(ssh_pass_enc) if ssh_pass_enc else ""
     job_id   = str(uuid.uuid4())
     total    = len(hosts)
 
@@ -1475,7 +1653,7 @@ def start_scan_job(subnet_str, ssh_user, ssh_pass_enc, group_name):
             SCAN_JOBS[job_id]["status"] = "done"
 
     def _scan_one(ip_str):
-        r = fingerprint_host(ip_str, ssh_user, ssh_pass)
+        r = fingerprint_host(ip_str, cred)
         with SCAN_JOBS_LOCK:
             SCAN_JOBS[job_id]["results"].append(r)
             SCAN_JOBS[job_id]["done"] += 1
@@ -1529,7 +1707,7 @@ def _load_users():
     with open(USERS_FILE, "w") as f:
         json.dump(users, f, indent=2)
     print("=" * 50)
-    print("Utenti creati (prima esecuzione):")
+    print(T("Utenti creati (prima esecuzione):"))
     print(f"  admin  → {DEFAULT_ADMIN_PASS}")
     print(f"  viewer → {DEFAULT_VIEWER_PASS}")
     print("=" * 50)
@@ -2013,31 +2191,35 @@ def _ssh_err_str(exc: Exception) -> str:
     # Fallback
     return f"{name}: {msg[:120]}"
 
-def _ssh_connect(ip):
-    """Connect for READ — uses per-device credentials."""
-    user, passwd = _get_device_creds(ip)
-    ssh = paramiko.SSHClient()
-    ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    ssh.connect(ip, username=user, password=passwd, timeout=SSH_TIMEOUT,
-                look_for_keys=False, allow_agent=False,
-                banner_timeout=SSH_TIMEOUT + 2, auth_timeout=SSH_TIMEOUT + 2)
-    return ssh
+def _ssh_auth_kwargs(cred: dict) -> dict:
+    """Map a credential object to the paramiko connect() auth arguments.
+    New credential types (key, certificate) add a branch here."""
+    ctype = cred.get("type", CRED_TYPE_PASSWORD)
+    if ctype == CRED_TYPE_PASSWORD:
+        return {"username": cred.get("username", ""), "password": cred.get("password", "")}
+    if ctype == CRED_TYPE_SSH_KEY:
+        pkey = _load_private_key(cred.get("private_key", ""), cred.get("passphrase", ""))
+        return {"username": cred.get("username", ""), "pkey": pkey}
+    raise ValueError(f"Unsupported credential type: {ctype}")
 
-def _ssh_connect_creds(ip, username, password):
-    """Connect with explicit credentials — used for WRITE operations (upload/run)."""
+def _ssh_connect_cred(ip, cred: dict):
+    """Connect using a credential object (the single place that builds SSH connections)."""
     ssh = paramiko.SSHClient()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     ssh.connect(
         ip,
-        username=username,
-        password=password,
         timeout=SSH_TIMEOUT,
         look_for_keys=False,
         allow_agent=False,
         banner_timeout=SSH_TIMEOUT + 2,
         auth_timeout=SSH_TIMEOUT + 2,
+        **_ssh_auth_kwargs(cred),
     )
     return ssh
+
+def _ssh_connect(ip):
+    """Connect for READ — uses per-device credentials."""
+    return _ssh_connect_cred(ip, _get_device_credential(ip))
 
 def _read_ssh_channel(channel, timeout: float = 20.0) -> str:
     """Read from a Paramiko channel with a hard wall-clock deadline.
@@ -2179,6 +2361,94 @@ def refresh_router(r):
     with STATE_LOCK:
         SSH_ACTIVE -= 1
 
+def _upg_set(jid, ip, **kw):
+    with JOBS_LOCK:
+        job = JOBS.get(jid)
+        if job and ip in job.get("hosts", {}):
+            job["hosts"][ip].update(kw)
+
+def _upg_run_host(jid, ip, action, cred_id, channel):
+    """Run one upgrade action (download / install / reboot) on one router."""
+    name = next((rr.get("name", "") for rr in ROUTERS if rr["ip"] == ip), "")
+    def step(code):
+        _upg_set(jid, ip, state="running", step=code)
+    cred = _resolve_credential(cred_id) if cred_id else _get_device_credential(ip)
+    if not cred["username"]:
+        return {"ip": ip, "name": name, "ok": False,
+                "msg": "Credenziali SSH non configurate"}
+    try:
+        step("connecting")
+        ssh = _ssh_connect_cred(ip, cred)
+        if action == "reboot":
+            step("checking")
+            _, out, _ = ssh.exec_command("/system package update print")
+            status = _read_ssh_channel(out.channel, timeout=15)
+            if "downloaded" not in status.lower():
+                try: ssh.close()
+                except Exception: pass
+                return {"ip": ip, "name": name, "ok": False,
+                        "msg": "Nessun aggiornamento scaricato — esegui prima il download"}
+            step("rebooting")
+            # The connection drops as the router goes down
+            try:
+                ssh.exec_command("/system reboot")
+                time.sleep(1)
+                ssh.close()
+            except Exception:
+                pass
+            app_log("system", "info", f"RouterOS install (riavvio) avviato su {ip}")
+            return {"ip": ip, "name": name, "ok": True,
+                    "msg": "Update avviato — il router si riavvierà"}
+        if channel:
+            _, ch_out, _ = ssh.exec_command(f"/system package update set channel={channel}")
+            ch_out.channel.settimeout(10)
+            try: ch_out.read()
+            except Exception: pass
+        step("downloading")
+        _, out, _ = ssh.exec_command("/system package update download")
+        _read_ssh_channel(out.channel, timeout=90)
+        if action == "install":
+            step("installing")
+            _, out, _ = ssh.exec_command("/system package update install")
+            _read_ssh_channel(out.channel, timeout=15)
+        try: ssh.close()
+        except Exception: pass
+        if action == "install":
+            app_log("system", "info", f"RouterOS upgrade install avviato su {ip}")
+            return {"ip": ip, "name": name, "ok": True,
+                    "msg": "Update avviato — il router si riavvierà"}
+        app_log("system", "info", f"RouterOS download avviato su {ip}")
+        return {"ip": ip, "name": name, "ok": True,
+                "msg": "Download completato — pronto per installazione"}
+    except Exception as e:
+        return {"ip": ip, "name": name, "ok": False, "msg": _ssh_err_str(e)}
+
+def _upg_run_job(jid, ips, action, cred_id, channel):
+    def finish(ip, res):
+        with JOBS_LOCK:
+            job = JOBS[jid]
+            job["results"].append(res)
+            job["done"] += 1
+            job["hosts"][ip].update(state="ok" if res["ok"] else "failed",
+                                    step="", msg=res.get("msg", ""))
+    ex = ThreadPoolExecutor(max_workers=min(len(ips), 16))
+    try:
+        futs = {ex.submit(_upg_run_host, jid, ip, action, cred_id, channel): ip for ip in ips}
+        try:
+            for fut in as_completed(futs, timeout=300):
+                ip = futs[fut]
+                try:
+                    res = fut.result()
+                except Exception as e:
+                    res = {"ip": ip, "name": "", "ok": False, "msg": _ssh_err_str(e)}
+                finish(ip, res)
+        except FuturesTimeout:
+            for fut, ip in futs.items():
+                if not fut.done():
+                    finish(ip, {"ip": ip, "name": "", "ok": False, "msg": "Timeout"})
+    finally:
+        ex.shutdown(wait=False)
+
 def refresh_all():
     for r in ROUTERS:
         if r["ssh_status"] in ("IDLE", "ERROR"):
@@ -2239,29 +2509,109 @@ def _migrate_cred_sets_encrypt():
 
 _migrate_cred_sets_encrypt()
 
-def cred_set_add(name, username, password):
+CRED_TYPE_PASSWORD = "password"
+CRED_TYPE_SSH_KEY = "ssh_key"
+CRED_TYPES = (CRED_TYPE_PASSWORD, CRED_TYPE_SSH_KEY)
+MAX_PRIVATE_KEY_BYTES = 16 * 1024
+
+def _load_private_key(key_text: str, passphrase: str = ""):
+    """Parse an OpenSSH/PEM private key (Ed25519, ECDSA or RSA) into a paramiko key.
+    Raises ValueError with a user-presentable message."""
+    key_text = (key_text or "").replace("\r\n", "\n").strip()
+    if not key_text:
+        raise ValueError("Private key is empty")
+    if len(key_text.encode()) > MAX_PRIVATE_KEY_BYTES:
+        raise ValueError("Private key is too large")
+    if "PRIVATE KEY" not in key_text:
+        raise ValueError("Not a private key (expected a PEM/OpenSSH private key)")
+    key_text += "\n"
+    for cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
+        try:
+            return cls.from_private_key(_io.StringIO(key_text), password=passphrase or None)
+        except paramiko.PasswordRequiredException:
+            raise ValueError("The key is passphrase-protected: a passphrase is required")
+        except (paramiko.SSHException, ValueError):
+            continue
+    raise ValueError("Invalid or unsupported private key, or wrong passphrase")
+
+def _key_fingerprint(pkey) -> str:
+    """OpenSSH-style SHA256 fingerprint, e.g. SHA256:abc..."""
+    digest = hashlib.sha256(pkey.asbytes()).digest()
+    return "SHA256:" + _b64.b64encode(digest).decode().rstrip("=")
+
+def _key_public_line(pkey) -> str:
+    """Public key in authorized_keys / RouterOS import format."""
+    return f"{pkey.get_name()} {pkey.get_base64()}"
+
+def _apply_ssh_key(entry: dict, private_key: str, passphrase: str) -> None:
+    """Validate a key and store its encrypted form and display metadata on a set."""
+    pkey = _load_private_key(private_key, passphrase)
+    entry["type"]            = CRED_TYPE_SSH_KEY
+    entry["private_key_enc"] = _encrypt(private_key.replace("\r\n", "\n").strip() + "\n")
+    entry["passphrase_enc"]  = _encrypt(passphrase) if passphrase else ""
+    entry["key_type"]        = pkey.get_name()
+    entry["fingerprint"]     = _key_fingerprint(pkey)
+    entry["public_key"]      = _key_public_line(pkey)
+    entry["password_enc"]    = ""
+
+def cred_set_add(name, username, password="", ctype=CRED_TYPE_PASSWORD,
+                 private_key="", passphrase=""):
+    """Add a credential set. Raises ValueError for an invalid type or key."""
+    if ctype not in CRED_TYPES:
+        raise ValueError(f"Unsupported credential type: {ctype}")
     cid = "cs_" + str(int(time.time() * 1000))
-    entry = {
-        "id": cid, "name": name,
-        "username_enc": _encrypt(username),
-        "password_enc": _encrypt(password),
-    }
+    entry = {"id": cid, "name": name, "username_enc": _encrypt(username)}
+    if ctype == CRED_TYPE_SSH_KEY:
+        _apply_ssh_key(entry, private_key, passphrase)
+    else:
+        entry["password_enc"] = _encrypt(password)
     with CRED_SETS_LOCK:
         CRED_SETS.append(entry)
         _save_cred_sets()
     return cid
 
-def cred_set_update(cid, name=None, username=None, password=None):
+def cred_set_update(cid, name=None, username=None, password=None,
+                    private_key=None, passphrase=None):
+    """Update a credential set. None means keep the existing value.
+    For key sets, a new private_key replaces the key (and passphrase); a new
+    passphrase alone re-validates against the stored key. Raises ValueError."""
     with CRED_SETS_LOCK:
-        for cs in CRED_SETS:
-            if cs["id"] == cid:
-                if name     is not None: cs["name"]         = name
-                if username is not None:
-                    cs["username_enc"] = _encrypt(username)
-                    cs.pop("username", None)   # remove old plaintext field if present
-                if password is not None: cs["password_enc"]  = _encrypt(password)
-                break
+        cs = next((c for c in CRED_SETS if c["id"] == cid), None)
+        if cs is None:
+            return
+        updated = dict(cs)
+        if name is not None: updated["name"] = name
+        if username is not None:
+            updated["username_enc"] = _encrypt(username)
+            updated.pop("username", None)   # remove old plaintext field if present
+        if updated.get("type", CRED_TYPE_PASSWORD) == CRED_TYPE_SSH_KEY:
+            if private_key is not None or passphrase is not None:
+                key_text = private_key if private_key is not None else _decrypt(updated.get("private_key_enc", ""))
+                if passphrase is not None:
+                    new_pass = passphrase
+                elif private_key is not None:
+                    new_pass = ""
+                else:
+                    new_pass = _decrypt(updated.get("passphrase_enc", ""))
+                _apply_ssh_key(updated, key_text, new_pass)
+        elif password is not None:
+            updated["password_enc"] = _encrypt(password)
+        cs.clear()
+        cs.update(updated)
         _save_cred_sets()
+
+def _cred_set_public(cs: dict) -> dict:
+    """Non-secret view of a credential set, safe to send to the browser."""
+    pub = {"id": cs["id"], "name": cs["name"], "type": cs.get("type", CRED_TYPE_PASSWORD)}
+    if pub["type"] == CRED_TYPE_SSH_KEY:
+        pub.update({k: cs.get(k, "") for k in ("key_type", "fingerprint", "public_key")})
+    return pub
+
+def _cred_label(cs: dict) -> str:
+    """Name shown in credential pickers; marks key sets so they are easy to tell apart."""
+    if cs.get("type", CRED_TYPE_PASSWORD) == CRED_TYPE_SSH_KEY:
+        return f'{cs["name"]} (SSH key)'
+    return cs["name"]
 
 def cred_set_remove(cid):
     with CRED_SETS_LOCK:
@@ -2280,25 +2630,43 @@ def _cred_set_username(cs: dict) -> str:
         return _decrypt(cs["username_enc"])
     return cs.get("username", "")   # legacy plaintext fallback
 
-def _resolve_cred_id(cred_id):
-    """Return (username, password) for a named credential set, or ('','') if not found."""
-    if not cred_id:
-        return "", ""
-    cs = next((c for c in CRED_SETS if c["id"] == cred_id), None)
-    if not cs:
-        return "", ""
-    return _cred_set_username(cs), _decrypt(cs.get("password_enc", ""))
+def _make_credential(username="", password="", ctype=CRED_TYPE_PASSWORD, **extra) -> dict:
+    """Build the in-memory credential object passed to connection code."""
+    cred = {"type": ctype, "username": username or "", "password": password or ""}
+    cred.update(extra)
+    return cred
 
-def _get_creds_for_site(site_id):
-    """Return (user, pass) from the credential set assigned to a site, or ('','')."""
-    site = SITES.get(site_id, {})
-    cid  = site.get("credential_id", "")
-    if not cid:
-        return "", ""
-    cs = next((c for c in CRED_SETS if c["id"] == cid), None)
-    if not cs:
-        return "", ""
-    return _cred_set_username(cs), _decrypt(cs.get("password_enc", ""))
+def _cred_usable(cred) -> bool:
+    """True if the credential object carries enough to attempt a login."""
+    if not cred or not cred.get("username"):
+        return False
+    ctype = cred.get("type", CRED_TYPE_PASSWORD)
+    if ctype == CRED_TYPE_PASSWORD:
+        return bool(cred.get("password"))
+    if ctype == CRED_TYPE_SSH_KEY:
+        return bool(cred.get("private_key"))
+    return False
+
+def _cred_set_to_credential(cs: dict) -> dict:
+    """Decrypt a stored credential set into a credential object. Sets without
+    a "type" are password sets."""
+    ctype = cs.get("type", CRED_TYPE_PASSWORD)
+    extra = {}
+    if ctype == CRED_TYPE_SSH_KEY:
+        extra = {"private_key": _decrypt(cs.get("private_key_enc", "")),
+                 "passphrase":  _decrypt(cs.get("passphrase_enc", ""))}
+    return _make_credential(_cred_set_username(cs), _decrypt(cs.get("password_enc", "")), ctype, **extra)
+
+def _resolve_credential(cred_id) -> dict:
+    """Return the credential object for a named set (empty password credential if not found)."""
+    cs = next((c for c in CRED_SETS if c["id"] == cred_id), None) if cred_id else None
+    return _cred_set_to_credential(cs) if cs else _make_credential()
+
+def _get_credential_for_site(site_id) -> dict:
+    """Return the credential object of the set assigned to a site (empty if none)."""
+    cid = SITES.get(site_id, {}).get("credential_id", "")
+    return _resolve_credential(cid)
+
 BACKUP_RUNNING  = False
 BACKUP_LOCK     = threading.Lock()
 BACKUP_LAST_RESULTS: list = []   # [{ip, name, file, size, ok, msg, ts}]
@@ -2313,20 +2681,20 @@ def _backup_filename(router_name, ip, show_sensitive=False):
     sens = "_S" if show_sensitive else ""
     return f"{safe}_{ts}{sens}.rsc"
 
-def backup_router(r, ssh_user=None, ssh_pass=None, show_sensitive=True, keep_on_router=False):
+def backup_router(r, cred=None, show_sensitive=True, keep_on_router=False):
     """SSH to one router, run /export [show-sensitive], save .rsc file.
-    Credential priority: explicit override (user+pass) → site credential set → per-router creds → global default."""
+    Credential priority: explicit override credential → site credential set → per-router creds → global default."""
     ip = r["ip"]
     try:
         # Resolve credentials: site lookup only when no complete override is provided
-        if not (ssh_user and ssh_pass):
+        if not _cred_usable(cred):
             site_id = r.get("site_id", "")
             if site_id:
-                u, p = _get_creds_for_site(site_id)
-                if u and p:
-                    ssh_user, ssh_pass = u, p
-        if ssh_user and ssh_pass:
-            ssh = _ssh_connect_creds(ip, ssh_user, ssh_pass)
+                site_cred = _get_credential_for_site(site_id)
+                if _cred_usable(site_cred):
+                    cred = site_cred
+        if _cred_usable(cred):
+            ssh = _ssh_connect_cred(ip, cred)
         else:
             ssh = _ssh_connect(ip)  # falls back to per-router or global default
         export_cmd = "/export show-sensitive" if show_sensitive else "/export"
@@ -2396,7 +2764,7 @@ def backup_apply_retention():
             pass
     return removed
 
-def backup_all(ips=None, ssh_user=None, ssh_pass=None, show_sensitive=None, keep_on_router=None):
+def backup_all(ips=None, cred=None, show_sensitive=None, keep_on_router=None):
     """Run backup on all ONLINE routers (or a subset by IP list)."""
     global BACKUP_RUNNING, BACKUP_LAST_RESULTS
     # Fall back to stored config values when not specified (automatic scheduler path)
@@ -2414,7 +2782,7 @@ def backup_all(ips=None, ssh_user=None, ssh_pass=None, show_sensitive=None, keep
         results    = []
         res_lock   = threading.Lock()
         def _do(r):
-            res = backup_router(r, ssh_user, ssh_pass, show_sensitive, keep_on_router)
+            res = backup_router(r, cred, show_sensitive, keep_on_router)
             with res_lock:
                 results.append(res)
         threads = [threading.Thread(target=_do, args=(r,), daemon=True) for r in targets]
@@ -2454,7 +2822,7 @@ def backup_monitor():
                 backup_all()
         except Exception as e:
             app_log("backup", "error", f"Scheduler: errore non catturato — {e}")
-            print(f"[backup_monitor] errore non catturato: {e}")
+            print(f"[backup_monitor] {T('errore non catturato:')} {e}")
 
 def backup_index_by_router():
     """Return {key: latest_mtime_ts} from files in BACKUP_DIR.
@@ -2641,11 +3009,151 @@ def _start_rtm():
 # ─────────────────────────────────────────────────────────────────
 # § Upload helpers
 # ─────────────────────────────────────────────────────────────────
+class _FormParseError(ValueError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+class _UploadedFormFile:
+    def __init__(self, filename, content):
+        self.filename = filename
+        self.file = _io.BytesIO(content)
+
+
+class _ParsedPostForm:
+    def __init__(self):
+        self.values = {}
+
+    def add(self, name, value):
+        if name in self.values:
+            existing = self.values[name]
+            self.values[name] = existing + [value] if isinstance(existing, list) else [existing, value]
+        else:
+            self.values[name] = value
+
+    def getvalue(self, name, default=None):
+        return self.values.get(name, default)
+
+    def __contains__(self, name):
+        return name in self.values
+
+    def __getitem__(self, name):
+        return self.values[name]
+
+
+def _parse_content_length(headers):
+    raw_length = headers.get("Content-Length", "0")
+    if not raw_length.isascii() or not raw_length.isdecimal():
+        raise _FormParseError("Content-Length non valido")
+    try:
+        return int(raw_length)
+    except ValueError as exc:
+        raise _FormParseError("Content-Length non valido") from exc
+
+
+def _parse_post_form(stream, headers, content_length):
+    if "Content-Length" not in headers and headers.get("Content-Type"):
+        raise _FormParseError(
+            "Content-Length richiesto per i dati del form", status=411)
+    if content_length < 0:
+        raise _FormParseError("Lunghezza del body non valida")
+    if content_length > MAX_UPLOAD_SIZE_BYTES:
+        raise _FormParseError(
+            f"Body troppo grande: limite di {MAX_UPLOAD_SIZE_BYTES} byte",
+            status=413)
+
+    # Bound the body before the standard-library MIME parser builds its tree.
+    body = stream.read(content_length)
+    if len(body) != content_length:
+        raise _FormParseError("Body della richiesta incompleto")
+
+    form = _ParsedPostForm()
+    if not body:
+        return form
+
+    content_type = headers.get("Content-Type", "")
+    if "\r" in content_type or "\n" in content_type:
+        raise _FormParseError("Content-Type non valido")
+    content_type_header = _EmailMessage()
+    try:
+        content_type_header["Content-Type"] = content_type
+    except ValueError as exc:
+        raise _FormParseError("Content-Type non valido") from exc
+
+    media_type = content_type_header.get_content_type().lower()
+    if media_type == "application/x-www-form-urlencoded":
+        try:
+            decoded_body = body.decode("utf-8", errors="replace")
+            fields = urllib.parse.parse_qs(
+                decoded_body, keep_blank_values=True, errors="replace")
+        except ValueError as exc:
+            raise _FormParseError("Dati form non validi") from exc
+        for name, values in fields.items():
+            form.add(name, values[0] if len(values) == 1 else values)
+        return form
+
+    if media_type != "multipart/form-data":
+        raise _FormParseError("Content-Type non supportato", status=415)
+
+    boundary = content_type_header.get_param("boundary")
+    if not isinstance(boundary, str) or not boundary or len(boundary) > 70:
+        raise _FormParseError("Boundary multipart mancante o non valido")
+    try:
+        synthetic_headers = (
+            b"Content-Type: " + content_type.encode("ascii") +
+            b"\r\nMIME-Version: 1.0\r\n\r\n"
+        )
+    except UnicodeEncodeError as exc:
+        raise _FormParseError("Content-Type multipart non valido") from exc
+
+    message = _BytesParser(policy=_email_policy).parsebytes(synthetic_headers + body)
+    if message.get_content_type().lower() != "multipart/form-data" or not message.is_multipart():
+        raise _FormParseError("Body multipart malformato")
+    if any(part.defects for part in message.walk()):
+        raise _FormParseError("Body multipart malformato")
+
+    for part in message.iter_parts():
+        if part.get_content_disposition() != "form-data":
+            raise _FormParseError("Parte multipart non valida")
+        name = part.get_param("name", header="content-disposition")
+        if not isinstance(name, str) or not name:
+            raise _FormParseError("Nome campo multipart mancante")
+        if part.is_multipart():
+            raise _FormParseError("Parti multipart annidate non supportate")
+
+        filename = part.get_filename()
+        content = part.get_payload(decode=True)
+        if content is None:
+            content = b""
+        if filename is not None:
+            if len(content) > MAX_UPLOAD_SIZE_BYTES:
+                raise _FormParseError(
+                    f"File troppo grande: limite di {MAX_UPLOAD_SIZE_BYTES} byte",
+                    status=413)
+            form.add(name, _UploadedFormFile(filename, content))
+        else:
+            form.add(name, content.decode("utf-8", errors="replace"))
+    return form
+
+
 def _save_upload(fileitem):
     filename = os.path.basename(fileitem.filename)
     path     = os.path.join(UPLOAD_DIR, filename)
-    with open(path, "wb") as f:
-        f.write(fileitem.file.read())
+    temporary_path = None
+    try:
+        with _tempfile.NamedTemporaryFile(
+                mode="wb", dir=UPLOAD_DIR, prefix=".upload-", delete=False) as f:
+            temporary_path = f.name
+            while True:
+                chunk = fileitem.file.read(64 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path and os.path.exists(temporary_path):
+            os.unlink(temporary_path)
     return filename, path
 
 def _update_router_script(ip, path, filename):
@@ -2659,10 +3167,10 @@ def _update_router_script(ip, path, filename):
             return r["name"]
     return ""
 
-def sftp_push(ip, username, password, local_path):
-    """Push file to router /tmp/ via SFTP with provided credentials. Returns (ok, msg)."""
+def sftp_push(ip, cred, local_path):
+    """Push file to router /tmp/ via SFTP with the given credential. Returns (ok, msg)."""
     try:
-        ssh = _ssh_connect_creds(ip, username, password)
+        ssh = _ssh_connect_cred(ip, cred)
         remote = "/tmp/" + os.path.basename(local_path)
         sftp = ssh.open_sftp()
         sftp.put(local_path, remote)
@@ -2673,55 +3181,64 @@ def sftp_push(ip, username, password, local_path):
         return False, _ssh_err_str(e)
 
 def _bulk_job_worker(job_id, local_path, filename, targets):
-    """Background worker: push file to list of (ip, username, password) targets."""
-    for ip, username, password in targets:
-        ok, msg = sftp_push(ip, username, password, local_path)
+    """Background worker: push file to list of (ip, credential) targets."""
+    for ip, cred in targets:
+        ok, msg = sftp_push(ip, cred, local_path)
         name = _update_router_script(ip, local_path, filename) if ok else ""
         with JOBS_LOCK:
             JOBS[job_id]["results"].append({"ip": ip, "name": name, "ok": ok, "msg": msg})
             JOBS[job_id]["done"] += 1
 
-def _upload_import_worker(job_id, local_path, filename, ips, run_after=True, cred_id=""):
-    """Background worker: SFTP push, then /import if run_after is True.
-    Credentials: if cred_id is provided it overrides per-device auto-resolve."""
+def _upload_import_host(job_id, ip, local_path, filename, run_after, cred_id):
+    """Push the script to one router (and /import it if requested); updates live host state."""
     remote = filename   # RouterOS SFTP root = flash
-    for ip in ips:
-        name = ""
-        try:
-            if cred_id:
-                username, password = _resolve_cred_id(cred_id)
-            else:
-                username, password = _get_device_creds(ip)
-            ssh  = _ssh_connect_creds(ip, username, password)
-            sftp = ssh.open_sftp()
-            sftp.put(local_path, remote)
-            sftp.close()
-            if run_after:
-                _, stdout, stderr = ssh.exec_command(f"/import file-name={remote}", timeout=30)
-                out = stdout.read().decode().strip()
-                err = stderr.read().decode().strip()
-                msg = out if out else (err if err else "OK")
-            else:
-                msg = "Uploaded"
-            ssh.close()
-            ok   = True
-            name = _update_router_script(ip, local_path, filename)
-        except Exception as e:
-            ok  = False
-            msg = _ssh_err_str(e)
-        with JOBS_LOCK:
-            JOBS[job_id]["results"].append({"ip": ip, "name": name, "ok": ok, "msg": msg})
-            JOBS[job_id]["done"] += 1
+    name = next((rr.get("name", "") for rr in ROUTERS if rr["ip"] == ip), "")
+    try:
+        _upg_set(job_id, ip, state="running", step="connecting")
+        cred = _resolve_credential(cred_id) if cred_id else _get_device_credential(ip)
+        ssh  = _ssh_connect_cred(ip, cred)
+        _upg_set(job_id, ip, state="running", step="uploading")
+        sftp = ssh.open_sftp()
+        sftp.put(local_path, remote)
+        sftp.close()
+        if run_after:
+            _upg_set(job_id, ip, state="running", step="importing")
+            _, stdout, stderr = ssh.exec_command(f"/import file-name={remote}", timeout=30)
+            out = stdout.read().decode().strip()
+            err = stderr.read().decode().strip()
+            msg = out if out else (err if err else "OK")
+        else:
+            msg = "Uploaded"
+        ssh.close()
+        ok   = True
+        name = _update_router_script(ip, local_path, filename) or name
+    except Exception as e:
+        ok  = False
+        msg = _ssh_err_str(e)
+    with JOBS_LOCK:
+        job = JOBS[job_id]
+        job["results"].append({"ip": ip, "name": name, "ok": ok, "msg": msg})
+        job["done"] += 1
+        job["hosts"][ip].update(state="ok" if ok else "failed", step="", msg=msg)
+
+def _upload_import_worker(job_id, local_path, filename, ips, run_after=True, cred_id=""):
+    """Background worker: runs hosts in parallel. If cred_id is provided it overrides
+    per-device credential resolution."""
+    with ThreadPoolExecutor(max_workers=min(len(ips), 8) or 1) as ex:
+        for ip in ips:
+            ex.submit(_upload_import_host, job_id, ip, local_path, filename, run_after, cred_id)
 
 def start_upload_import_job(local_path, filename, ips, run_after=True, cred_id=""):
     job_id = str(uuid.uuid4())
+    names = {rr["ip"]: rr.get("name", "") for rr in ROUTERS}
     with JOBS_LOCK:
-        JOBS[job_id] = {"done": 0, "total": len(ips), "results": []}
+        JOBS[job_id] = {"done": 0, "total": len(ips), "results": [], "action": "upload",
+                        "hosts": {ip: {"state": "queued", "step": "", "name": names.get(ip, ""), "msg": ""}
+                                  for ip in ips}}
     threading.Thread(target=_upload_import_worker,
                      args=(job_id, local_path, filename, ips),
                      kwargs={"run_after": run_after, "cred_id": cred_id}, daemon=True).start()
     return job_id
-
 def start_bulk_job(local_path, filename, targets):
     """Start a background bulk-upload job. Returns job_id."""
     job_id = str(uuid.uuid4())
@@ -3687,7 +4204,7 @@ function _updateBulkBar(){
 async function bulkDelete(){
   var ips=_getSelectedIPs();
   if(ips.length<2){return;}
-  if(!confirm('Eliminare '+ips.length+' router dalla lista?\n\nQuesta operazione rimuove i device dalla dashboard e da devices.json. Non influisce sui dispositivi fisici.')) return;
+  if(!confirm(ROSM_LANG==='en' ? 'Remove '+ips.length+' router(s) from the list?\n\nThis removes the devices from the dashboard and from devices.json. It does not affect the physical devices.' : 'Eliminare '+ips.length+' router dalla lista?\n\nQuesta operazione rimuove i device dalla dashboard e da devices.json. Non influisce sui dispositivi fisici.')) return;
   var errors=[];
   for(var i=0;i<ips.length;i++){
     try{
@@ -3942,7 +4459,7 @@ async function refreshCustomCol(id) {
 // Remove device
 // ================================================================
 async function removeDevice(ip) {
-  if(!confirm('Rimuovere '+ip+' dalla lista?')) return;
+  if(!confirm(ROSM_LANG==='en' ? 'Remove '+ip+' from the list?' : 'Rimuovere '+ip+' dalla lista?')) return;
   try {
     await fetch('/api/device/remove',{method:'POST',
       headers:{'Content-Type':'application/json'},
@@ -4839,13 +5356,9 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/api/job":
             job_id = qs.get("id", [""])[0]
             with JOBS_LOCK:
-                job = JOBS.get(job_id, {"done": 0, "total": 0, "results": []})
-            self.send_response(200)
-            self.send_header("Content-type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(json.dumps(job).encode())
-            return
+                job = json.loads(json.dumps(
+                    JOBS.get(job_id, {"done": 0, "total": 0, "results": []})))
+            return self._json(job)
 
         if parsed.path == "/api/companies":
             out = {}
@@ -4860,7 +5373,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/creds":
             # Return cred sets without passwords
-            safe = [{"id": c["id"], "name": c["name"]} for c in CRED_SETS]
+            safe = [{"id": c["id"], "name": _cred_label(c)} for c in CRED_SETS]
             self.send_response(200)
             self.send_header("Content-type", "application/json")
             self.send_header("Cache-Control", "no-store")
@@ -5051,6 +5564,7 @@ class Handler(BaseHTTPRequestHandler):
             "/upload_npk":              "upgrade",
             "/api/ros-check-start":     "upgrade",
             "/api/ros-download":        "upgrade",
+            "/api/ros-reboot":          "upgrade",
             "/api/ros-install":         "upgrade",
             "/settings/password":     None,
             "/settings/profile":      None,
@@ -5388,7 +5902,7 @@ class Handler(BaseHTTPRequestHandler):
         user   = USERS.get(uname, {})
         if not _verify_pwd(cur, user.get("hash", "")):
             return self.respond(self.render_settings_page(session,
-                ctx={"error": T("Password attuale") + " non corretta."}))
+                ctx={"error": T("Password attuale") + " " + T("non corretta.")}))
         if len(new_pw) < 8:
             return self.respond(self.render_settings_page(session,
                 ctx={"error": "Password troppo corta (min 8 caratteri)."}))
@@ -5457,7 +5971,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_post(self):
         import sys
-        length = int(self.headers.get("Content-Length", 0) or 0)
+        try:
+            length = _parse_content_length(self.headers)
+        except _FormParseError as exc:
+            self.close_connection = True
+            return self._json({"ok": False, "msg": str(exc)}, status=exc.status)
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            return self._json({"ok": False, "msg": "Transfer-Encoding non supportato"}, status=400)
         ctype  = self.headers.get("Content-Type", "")
         # Use parsed path to strip any query string
         path   = urllib.parse.urlparse(self.path).path
@@ -5513,7 +6034,7 @@ class Handler(BaseHTTPRequestHandler):
             app_log("system", "info",
                     f"Riavvio applicazione richiesto da '{_rs_username}' (ruolo: {_rs_role})")
             _save_app_log()
-            body = json.dumps({"ok": True, "msg": "Riavvio in corso…"}).encode()
+            body = json.dumps({"ok": True, "msg": T("Riavvio in corso…")}).encode()
             self.send_response(200)
             self.send_header("Content-type", "application/json")
             self.send_header("Cache-Control", "no-store")
@@ -5565,7 +6086,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 2. Basic sanity check
                 if len(_new_bytes) < 10_000:
                     raise ValueError(
-                        f"File scaricato troppo piccolo ({len(_new_bytes)} B) — aggiornamento annullato")
+                        f"{T('File scaricato troppo piccolo')} ({len(_new_bytes)} B) — "
+                        f"{T('aggiornamento annullato')}")
                 # 3. Parse new version from downloaded content
                 _ver_m = re.search(r'APP_VERSION\s*=\s*["\']([^"\']+)["\']',
                                    _new_bytes[:16384].decode(errors="replace"))
@@ -5581,10 +6103,12 @@ class Handler(BaseHTTPRequestHandler):
                         f"Backup: {_bak_path}")
                 _save_app_log()
             except Exception as _updu_exc:
-                return self._json({"ok": False, "msg": f"Aggiornamento fallito: {_updu_exc}"})
+                return self._json({"ok": False, "msg": f"{T('Aggiornamento fallito:')} {_updu_exc}"})
             # 5. Send response, then restart
             _updu_body = json.dumps({"ok": True,
-                "msg": f"Aggiornamento a v{_new_ver} installato. Riavvio in corso…",
+                "msg": (f"Aggiornamento a v{_new_ver} installato. Riavvio in corso…"
+                        if LANGUAGE == "it" else
+                        f"Updated to v{_new_ver}. Restarting…"),
                 "version": _new_ver}).encode()
             self.send_response(200)
             self.send_header("Content-type", "application/json")
@@ -5608,8 +6132,8 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=_do_restart_after_update, daemon=False).start()
             return
 
-        # ── JSON body endpoints — handle BEFORE cgi.FieldStorage ────
-        # FieldStorage consumes rfile; JSON endpoints must read first and return early.
+        # ── JSON body endpoints — handle before form parsing ─────────
+        # JSON endpoints consume rfile and must return before form parsing.
         JSON_PATHS = {"/api/scan", "/api/add_devices",
                       "/api/device/tag", "/api/device/creds", "/api/device/remove",
                       "/api/tags/add", "/api/tags/remove",
@@ -5618,7 +6142,7 @@ class Handler(BaseHTTPRequestHandler):
                       "/api/sites/add", "/api/sites/update", "/api/sites/remove",
                       "/api/sites/assign_bulk", "/api/device/topology", "/api/device/link_type",
                       "/api/backup/run", "/api/backup/config", "/api/backup/delete",
-                      "/api/creds/add", "/api/creds/update", "/api/creds/remove",
+                      "/api/creds/add", "/api/creds/update", "/api/creds/remove", "/api/creds/reveal",
                       "/api/sites/set_creds"}
         if path in JSON_PATHS:
             raw  = self.rfile.read(length) if length > 0 else b""
@@ -5635,12 +6159,10 @@ class Handler(BaseHTTPRequestHandler):
                 ssh_pass   = params.get("ssh_pass", "")
                 cred_id    = params.get("cred_id", "")
                 group_name = params.get("group", "")
-                if cred_id:
-                    ssh_user, ssh_pass = _resolve_cred_id(cred_id)
+                cred = _resolve_credential(cred_id) if cred_id else _make_credential(ssh_user, ssh_pass)
                 if not subnet:
                     return self._json({"ok": False, "msg": "Subnet mancante"})
-                ssh_pass_enc = _encrypt(ssh_pass) if ssh_pass else ""
-                job_id, err = start_scan_job(subnet, ssh_user, ssh_pass_enc, group_name)
+                job_id, err = start_scan_job(subnet, cred, group_name)
                 if err:
                     return self._json({"ok": False, "msg": err})
                 with SCAN_JOBS_LOCK:
@@ -5652,9 +6174,9 @@ class Handler(BaseHTTPRequestHandler):
                 devices_in = params.get("devices", [])
                 # Top-level cred_id: resolve once and apply to all devices
                 top_cred_id = params.get("cred_id", "")
-                top_ssh_user, top_ssh_pass = ("", "")
-                if top_cred_id:
-                    top_ssh_user, top_ssh_pass = _resolve_cred_id(top_cred_id)
+                top_cred = _resolve_credential(top_cred_id) if top_cred_id else _make_credential()
+                top_ssh_user, top_ssh_pass = top_cred["username"], top_cred["password"]
+                top_is_key = top_cred["type"] != CRED_TYPE_PASSWORD
                 added = 0
                 for d in devices_in:
                     ip = d.get("ip", "")
@@ -5672,6 +6194,12 @@ class Handler(BaseHTTPRequestHandler):
                         mac       = d.get("mac", ""),
                     )
                     if not existed:
+                        if top_is_key:
+                            # key sets cannot be copied into the legacy password fields: link the set instead
+                            with DEVICES_LOCK:
+                                if ip in DEVICES:
+                                    DEVICES[ip]["credential_id"] = top_cred_id
+                            _save_devices()
                         if site_id_d and site_id_d in SITES:
                             with DEVICES_LOCK:
                                 if ip in DEVICES:
@@ -5898,20 +6426,16 @@ class Handler(BaseHTTPRequestHandler):
                 ips           = set(ips_param) if ips_param else None
                 cred_id_over  = _p("cred_id")
                 if cred_id_over:
-                    ssh_user_over, ssh_pass_over = _resolve_cred_id(cred_id_over)
-                    ssh_user_over = ssh_user_over or None
-                    ssh_pass_over = ssh_pass_over or None
+                    cred_over = _resolve_credential(cred_id_over)
                 else:
-                    ssh_user_over = _p("ssh_user") or None
-                    ssh_pass_over = _p("ssh_pass") or None
-                    if not (ssh_user_over and ssh_pass_over):
-                        ssh_user_over = None
-                        ssh_pass_over = None
+                    cred_over = _make_credential(_p("ssh_user"), _p("ssh_pass"))
+                if not _cred_usable(cred_over):
+                    cred_over = None
                 _bk_show_sens    = bool(params.get("show_sensitive", True))
                 _bk_keep_router  = bool(params.get("keep_on_router", False))
                 threading.Thread(
                     target=backup_all,
-                    args=(ips, ssh_user_over, ssh_pass_over, _bk_show_sens, _bk_keep_router),
+                    args=(ips, cred_over, _bk_show_sens, _bk_keep_router),
                     daemon=True
                 ).start()
                 return self._json({"ok": True})
@@ -5941,22 +6465,42 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
 
             # ── Credential sets CRUD ─────────────────────────────────────
+            def _raw(key):
+                # unstripped value (passphrases may legitimately contain spaces)
+                v = params.get(key, "")
+                v = v[0] if isinstance(v, list) and v else ("" if isinstance(v, list) else v)
+                return str(v)
+
             if path == "/api/creds/add":
                 cs_name  = _p("name")
                 username = _p("username")
+                ctype    = _p("type") or CRED_TYPE_PASSWORD
                 password = _p("password")
-                if not cs_name or not username or not password:
+                if not cs_name or not username:
                     return self._json({"ok": False, "msg": "nome, username e password richiesti"})
-                cid = cred_set_add(cs_name, username, password)
-                return self._json({"ok": True, "id": cid,
-                                   "cred": {"id": cid, "name": cs_name}})
+                if ctype == CRED_TYPE_PASSWORD and not password:
+                    return self._json({"ok": False, "msg": "nome, username e password richiesti"})
+                if ctype == CRED_TYPE_SSH_KEY and not _raw("private_key").strip():
+                    return self._json({"ok": False, "msg": "A private key is required"})
+                try:
+                    cid = cred_set_add(cs_name, username, password, ctype,
+                                       _raw("private_key"), _raw("passphrase"))
+                except ValueError as e:
+                    return self._json({"ok": False, "msg": str(e)})
+                cs = next(c for c in CRED_SETS if c["id"] == cid)
+                return self._json({"ok": True, "id": cid, "cred": _cred_set_public(cs)})
 
             if path == "/api/creds/update":
                 cid      = _p("id")
                 cs_name  = _p("name")  or None
                 username = _p("username") or None
                 password = _p("password") or None
-                cred_set_update(cid, name=cs_name, username=username, password=password)
+                try:
+                    cred_set_update(cid, name=cs_name, username=username, password=password,
+                                    private_key=_raw("private_key") or None,
+                                    passphrase=_raw("passphrase") or None)
+                except ValueError as e:
+                    return self._json({"ok": False, "msg": str(e)})
                 return self._json({"ok": True})
 
             if path == "/api/creds/remove":
@@ -5972,6 +6516,10 @@ class Handler(BaseHTTPRequestHandler):
                 cs = next((c for c in CRED_SETS if c["id"] == cid), None)
                 if not cs:
                     return self._json({"ok": False, "msg": "Set non trovato."})
+                if cs.get("type", CRED_TYPE_PASSWORD) == CRED_TYPE_SSH_KEY:
+                    # never reveal private key material, only identifying metadata
+                    return self._json({"ok": True, "username": _cred_set_username(cs), "password": "",
+                                       **_cred_set_public(cs)})
                 return self._json({
                     "ok":       True,
                     "username": _cred_set_username(cs),
@@ -6087,13 +6635,12 @@ class Handler(BaseHTTPRequestHandler):
                 save_json_atomic(USERS_FILE, USERS)
                 return self.redirect("/users?ok=changed")
 
-        # ---- Multipart form data (file uploads) ────────────────────
-        env = {
-            "REQUEST_METHOD": "POST",
-            "CONTENT_TYPE":   ctype,
-            "CONTENT_LENGTH": str(length),
-        }
-        form = cgi.FieldStorage(fp=self.rfile, headers=self.headers, environ=env)
+        # ---- Form data (including multipart uploads) ────────────────
+        try:
+            form = _parse_post_form(self.rfile, self.headers, length)
+        except _FormParseError as exc:
+            self.close_connection = True
+            return self._json({"ok": False, "msg": str(exc)}, status=exc.status)
 
         # ── RouterOS upgrade: job-based check (terminal monitor) ──────
         if path == "/api/ros-check-start":
@@ -6105,19 +6652,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "msg": "Nessun router selezionato"})
             job_id_chk = str(uuid.uuid4())
             with JOBS_LOCK:
-                JOBS[job_id_chk] = {"done": 0, "total": len(ips_chk), "results": []}
+                JOBS[job_id_chk] = {
+                    "done": 0, "total": len(ips_chk), "results": [], "action": "check",
+                    "hosts": {ip: {"state": "queued", "step": "",
+                                   "name": next((rr.get("name", "") for rr in ROUTERS
+                                                 if rr["ip"] == ip), "")}
+                              for ip in ips_chk},
+                }
             def _run_ros_check_job(jid, ip_list, _cred_id=cred_id_ck, _channel=channel_ck):
                 def _one(ip_):
                     name_ = next((rr.get("name","") for rr in ROUTERS if rr["ip"] == ip_), "")
-                    if _cred_id:
-                        u, p = _resolve_cred_id(_cred_id)
-                    else:
-                        u, p = _get_device_creds(ip_)
-                    if not u:
+                    cred = _resolve_credential(_cred_id) if _cred_id else _get_device_credential(ip_)
+                    if not cred["username"]:
                         return {"ip": ip_, "name": name_, "ok": False,
                                 "msg": "Credenziali SSH non configurate"}
                     try:
-                        ssh = _ssh_connect_creds(ip_, u, p)
+                        _upg_set(jid, ip_, state="running", step="connecting")
+                        ssh = _ssh_connect_cred(ip_, cred)
+                        _upg_set(jid, ip_, state="running", step="checking")
                         if _channel:
                             _, _co, _ = ssh.exec_command(
                                 f"/system package update set channel={_channel}")
@@ -6168,6 +6720,14 @@ class Handler(BaseHTTPRequestHandler):
                             with JOBS_LOCK:
                                 JOBS[jid]["results"].append(res)
                                 JOBS[jid]["done"] += 1
+                                if res["ok"]:
+                                    _msg = res["current"]
+                                    if res["latest"] != "?" and res["current"] != res["latest"]:
+                                        _msg += " -> " + res["latest"]
+                                else:
+                                    _msg = res.get("msg", "")
+                                JOBS[jid]["hosts"][res["ip"]].update(
+                                    state="ok" if res["ok"] else "failed", step="", msg=_msg)
                     except FuturesTimeout:
                         for fut, ip_ in futs.items():
                             if not fut.done():
@@ -6177,131 +6737,36 @@ class Handler(BaseHTTPRequestHandler):
                                     JOBS[jid]["results"].append(
                                         {"ip": ip_, "name": name_, "ok": False, "msg": "Timeout"})
                                     JOBS[jid]["done"] += 1
+                                    JOBS[jid]["hosts"][ip_].update(
+                                        state="failed", step="", msg="Timeout")
                 finally:
                     ex.shutdown(wait=False)
             threading.Thread(target=_run_ros_check_job,
                              args=(job_id_chk, ips_chk), daemon=True).start()
             return self._json({"ok": True, "job_id": job_id_chk, "total": len(ips_chk)})
 
-        if path == "/api/ros-install":
-            ips_raw    = form.getvalue("ips", "")
-            cred_id_in = form.getvalue("cred_id", "")
-            channel_in = form.getvalue("channel", "").strip()
-            ips = [ip.strip() for ip in ips_raw.split(",") if ip.strip()]
-            if not ips:
+        if path in ("/api/ros-download", "/api/ros-install", "/api/ros-reboot"):
+            # Job-based so the page can show live per-host progress
+            action_ = path.rsplit("-", 1)[1]
+            ips_act = [ip.strip() for ip in form.getvalue("ips", "").split(",") if ip.strip()]
+            if not ips_act:
                 return self._json({"ok": False, "msg": "Nessun router selezionato"})
-            def _ros_install_one(ip_, _cred_id=cred_id_in, _channel=channel_in):
-                name_ = next((rr.get("name","") for rr in ROUTERS if rr["ip"] == ip_), "")
-                if _cred_id:
-                    u, p = _resolve_cred_id(_cred_id)
-                else:
-                    u, p = _get_device_creds(ip_)
-                if not u:
-                    return {"ip": ip_, "name": name_, "ok": False,
-                            "msg": "Credenziali SSH non configurate"}
-                try:
-                    ssh = _ssh_connect_creds(ip_, u, p)
-                    if _channel:
-                        _, _ci, _ = ssh.exec_command(
-                            f"/system package update set channel={_channel}")
-                        _ci.channel.settimeout(10)
-                        try: _ci.read()
-                        except Exception: pass
-                    _, out, _ = ssh.exec_command("/system package update download")
-                    _read_ssh_channel(out.channel, timeout=90)
-                    _, out, _ = ssh.exec_command("/system package update install")
-                    _read_ssh_channel(out.channel, timeout=15)
-                    try:
-                        ssh.close()
-                    except Exception:
-                        pass
-                    app_log("system", "info", f"RouterOS upgrade install avviato su {ip_}")
-                    return {"ip": ip_, "name": name_, "ok": True,
-                            "msg": "Update avviato — il router si riavvierà"}
-                except Exception as e_:
-                    return {"ip": ip_, "name": name_, "ok": False, "msg": _ssh_err_str(e_)}
-            results = []
-            _ex2 = ThreadPoolExecutor(max_workers=min(len(ips), 16))
-            try:
-                futs = {_ex2.submit(_ros_install_one, ip): ip for ip in ips}
-                try:
-                    for fut in as_completed(futs, timeout=120):
-                        try:
-                            results.append(fut.result())
-                        except Exception as e_:
-                            ip_ = futs[fut]
-                            name_ = next((rr.get("name","") for rr in ROUTERS
-                                          if rr["ip"] == ip_), "")
-                            results.append({"ip": ip_, "name": name_,
-                                            "ok": False, "msg": _ssh_err_str(e_)})
-                except FuturesTimeout:
-                    for fut, ip_ in futs.items():
-                        if not fut.done():
-                            name_ = next((rr.get("name","") for rr in ROUTERS
-                                          if rr["ip"] == ip_), "")
-                            results.append({"ip": ip_, "name": name_,
-                                            "ok": False, "msg": "Timeout"})
-            finally:
-                _ex2.shutdown(wait=False)
-            return self._json({"ok": True, "results": results})
-
-        if path == "/api/ros-download":
-            # Download only — no install/reboot
-            ips_raw    = form.getvalue("ips", "")
-            cred_id_dl = form.getvalue("cred_id", "")
-            channel_dl = form.getvalue("channel", "").strip()
-            ips = [ip.strip() for ip in ips_raw.split(",") if ip.strip()]
-            if not ips:
-                return self._json({"ok": False, "msg": "Nessun router selezionato"})
-            def _ros_download_one(ip_, _channel=channel_dl):
-                name_ = next((rr.get("name","") for rr in ROUTERS if rr["ip"] == ip_), "")
-                if cred_id_dl:
-                    u, p = _resolve_cred_id(cred_id_dl)
-                else:
-                    u, p = _get_device_creds(ip_)
-                if not u:
-                    return {"ip": ip_, "name": name_, "ok": False,
-                            "msg": "Credenziali SSH non configurate"}
-                try:
-                    ssh = _ssh_connect_creds(ip_, u, p)
-                    if _channel:
-                        _, _cd, _ = ssh.exec_command(
-                            f"/system package update set channel={_channel}")
-                        _cd.channel.settimeout(10)
-                        try: _cd.read()
-                        except Exception: pass
-                    _, out, _ = ssh.exec_command("/system package update download")
-                    _read_ssh_channel(out.channel, timeout=90)
-                    try: ssh.close()
-                    except Exception: pass
-                    app_log("system", "info", f"RouterOS download avviato su {ip_}")
-                    return {"ip": ip_, "name": name_, "ok": True,
-                            "msg": "Download completato — pronto per installazione"}
-                except Exception as e_:
-                    return {"ip": ip_, "name": name_, "ok": False, "msg": _ssh_err_str(e_)}
-            results_dl = []
-            _ex_dl = ThreadPoolExecutor(max_workers=min(len(ips), 16))
-            try:
-                futs_dl = {_ex_dl.submit(_ros_download_one, ip): ip for ip in ips}
-                try:
-                    for fut in as_completed(futs_dl, timeout=120):
-                        try:   results_dl.append(fut.result())
-                        except Exception as e_:
-                            ip_ = futs_dl[fut]
-                            name_ = next((rr.get("name","") for rr in ROUTERS
-                                          if rr["ip"] == ip_), "")
-                            results_dl.append({"ip": ip_, "name": name_,
-                                               "ok": False, "msg": _ssh_err_str(e_)})
-                except FuturesTimeout:
-                    for fut, ip_ in futs_dl.items():
-                        if not fut.done():
-                            name_ = next((rr.get("name","") for rr in ROUTERS
-                                          if rr["ip"] == ip_), "")
-                            results_dl.append({"ip": ip_, "name": name_,
-                                               "ok": False, "msg": "Timeout"})
-            finally:
-                _ex_dl.shutdown(wait=False)
-            return self._json({"ok": True, "results": results_dl})
+            cred_id_act = form.getvalue("cred_id", "")
+            channel_act = form.getvalue("channel", "").strip()
+            jid_act = str(uuid.uuid4())
+            with JOBS_LOCK:
+                JOBS[jid_act] = {
+                    "done": 0, "total": len(ips_act), "results": [],
+                    "action": action_,
+                    "hosts": {ip: {"state": "queued", "step": "",
+                                   "name": next((rr.get("name", "") for rr in ROUTERS
+                                                 if rr["ip"] == ip), "")}
+                              for ip in ips_act},
+                }
+            threading.Thread(target=_upg_run_job,
+                             args=(jid_act, ips_act, action_, cred_id_act, channel_act),
+                             daemon=True).start()
+            return self._json({"ok": True, "job_id": jid_act, "total": len(ips_act)})
 
         # ── RouterOS upgrade via .npk upload ───────────────────────────
         if path == "/upload_npk":
@@ -6321,11 +6786,8 @@ class Handler(BaseHTTPRequestHandler):
             def _npk_worker(_cred=cred_id_npk):
                 for ip in ips:
                     try:
-                        if _cred:
-                            u_npk, p_npk = _resolve_cred_id(_cred)
-                        else:
-                            u_npk, p_npk = _get_device_creds(ip)
-                        ssh  = _ssh_connect_creds(ip, u_npk, p_npk)
+                        cred = _resolve_credential(_cred) if _cred else _get_device_credential(ip)
+                        ssh  = _ssh_connect_cred(ip, cred)
                         sftp = ssh.open_sftp()
                         sftp.put(local_path_npk, filename_npk)
                         sftp.close()
@@ -6369,19 +6831,18 @@ class Handler(BaseHTTPRequestHandler):
             cred_id_f = form.getvalue("cred_id", "")
             username  = form.getvalue("username", "")
             password  = form.getvalue("password", "")
-            if cred_id_f:
-                username, password = _resolve_cred_id(cred_id_f)
+            cred = _resolve_credential(cred_id_f) if cred_id_f else _make_credential(username, password)
             fileitem = form["file"] if "file" in form else None
 
             if not ip:
                 return self._json({"ok": False, "msg": "IP mancante"})
             if fileitem is None or not getattr(fileitem, "filename", ""):
                 return self._json({"ok": False, "msg": "Nessun file selezionato"})
-            if not username or not password:
+            if not _cred_usable(cred):
                 return self._json({"ok": False, "msg": "Credenziali mancanti"})
 
             filename, local_path = _save_upload(fileitem)
-            ok, msg = sftp_push(ip, username, password, local_path)
+            ok, msg = sftp_push(ip, cred, local_path)
             if ok:
                 name = _update_router_script(ip, local_path, filename)
                 return self._json({"ok": True, "msg": "Caricato su " + ip + " (" + (name or ip) + ")"})
@@ -6413,7 +6874,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 for r in ROUTERS:
                     if r["ip"].startswith(prefix):
-                        targets.append((r["ip"], username, password))
+                        targets.append((r["ip"], _make_credential(username, password)))
 
             if not targets:
                 return self._json({"ok": False, "msg": "Nessun router trovato per le aziende selezionate"})
@@ -7738,7 +8199,7 @@ html,body{{height:100%;margin:0;display:flex;align-items:center;justify-content:
       <div class="wl-rec-title">{_rec_title}</div>
       <div class="wl-rec-code" id="rec-code" title="Click to select">{rec}</div>
       <div class="wl-rec-warn">{_rec_warn}</div>
-      <button class="wl-copy-btn" onclick="copyRec()">Copia</button>
+      <button class="wl-copy-btn" onclick="copyRec()">{"Copy" if LANGUAGE != "it" else "Copia"}</button>
     </div>
     <ul class="wl-tips">{tips_html}</ul>
     <div class="wl-actions">
@@ -9787,7 +10248,7 @@ html,body{{min-height:100%;margin:0;background:var(--bg);}}
         no_backup_js    = json.dumps(no_backup_ips)
         stale_backup_js = json.dumps(stale_ips)
         # Cred sets for the credential assignment UI (name only, no credentials)
-        cred_sets_js    = json.dumps([{"id": c["id"], "name": c["name"]} for c in CRED_SETS])
+        cred_sets_js    = json.dumps([{"id": c["id"], "name": _cred_label(c)} for c in CRED_SETS])
 
         # ── Server-side file list ──────────────────────────────────────
         bk_files = backup_list_files()
@@ -9920,7 +10381,7 @@ html,body{{min-height:100%;margin:0;background:var(--bg);}}
       </div>
       <select id="bkCredPicker" onchange="applyBkCred(this.value)" style="width:100%;box-sizing:border-box;font-size:12px;margin-bottom:4px;">
         <option value="">— Automatico: usa le credenziali del sito o del router —</option>
-        {chr(10).join(f'        <option value="{c["id"]}">{c["name"]}</option>' for c in CRED_SETS)}
+        {chr(10).join(f'        <option value="{c["id"]}">{_esc(_cred_label(c))}</option>' for c in CRED_SETS)}
       </select>
       {'<div style="margin-bottom:4px;font-size:10px;color:var(--text3);font-style:italic;">Nessun set credenziali configurato. <a href="/credentials" style="color:var(--accent);">Creane uno nel Credential Manager →</a></div>' if not CRED_SETS else ''}
       <div id="bkCredInfo" style="margin-bottom:16px;font-size:11px;min-height:14px;padding:6px 10px;border-radius:6px;background:var(--bg3);border:1px solid var(--border);display:none;"></div>
@@ -10416,7 +10877,7 @@ function bkPgNext() {{
 }}
 
 async function deleteFile(fname) {{
-  if(!confirm('Eliminare ' + fname + '?')) return;
+  if(!confirm(ROSM_LANG==='en' ? 'Delete ' + fname + '?' : 'Eliminare ' + fname + '?')) return;
   await fetch('/api/backup/delete', {{method:'POST',
     headers:{{'Content-Type':'application/json'}}, body:JSON.stringify({{file:fname}})}});
   refreshFiles();
@@ -10498,12 +10959,20 @@ onTargetChange();
             # Show first 2 chars of username (decrypted server-side), rest hidden
             uname_full    = _cred_set_username(c)
             uname_preview = (uname_full[:2] + "••••") if len(uname_full) >= 2 else ("••••" if uname_full else "—")
+            if c.get("type", CRED_TYPE_PASSWORD) == CRED_TYPE_SSH_KEY:
+                secret_html = (
+                    f'<span style="color:var(--text3);margin-left:6px;font-size:10px;">/ {T("Chiave SSH")} '
+                    f'{_esc(c.get("key_type", ""))}</span>'
+                    f'<div style="font-size:10px;color:var(--text3);margin-top:2px;">{_esc(c.get("fingerprint", ""))}</div>'
+                )
+            else:
+                secret_html = '<span style="color:var(--text3);margin-left:6px;letter-spacing:1px;font-size:10px;">/ ••••••••</span>'
             cred_rows += (
                 f'<tr>'
-                f'<td style="font-weight:600;color:var(--text);">{c["name"]}</td>'
+                f'<td style="font-weight:600;color:var(--text);">{_esc(c["name"])}</td>'
                 f'<td style="font-family:var(--mono);font-size:12px;color:var(--text2);">'
                 f'{uname_preview}'
-                f'<span style="color:var(--text3);margin-left:6px;letter-spacing:1px;font-size:10px;">/ ••••••••</span>'
+                f'{secret_html}'
                 f'</td>'
                 f'<td style="font-size:11px;">{usage_txt}</td>'
                 f'<td style="white-space:nowrap;">'
@@ -10515,7 +10984,7 @@ onTargetChange();
                 f'</tr>'
             )
 
-        cred_sets_js = json.dumps([{"id": c["id"], "name": c["name"]} for c in CRED_SETS])
+        cred_sets_js = json.dumps([_cred_set_public(c) for c in CRED_SETS])
 
         # Build site-credential assignment rows (avoid nested triple-quoted f-strings for Python 3.9 compat)
         if not SITES:
@@ -10526,7 +10995,7 @@ onTargetChange();
                 opts = '<option value="">— Credenziali del singolo router —</option>'
                 for c in CRED_SETS:
                     sel = ' selected' if s.get("credential_id") == c["id"] else ''
-                    opts += f'<option value="{c["id"]}"{sel}>{c["name"]}</option>'
+                    opts += f'<option value="{c["id"]}"{sel}>{_esc(_cred_label(c))}</option>'
                 city_span = f' <span style="font-size:10px;color:var(--text3);font-weight:400;">({s.get("city","")})</span>' if s.get("city") else ""
                 site_creds_rows += (
                     f'<tr style="border-bottom:1px solid var(--border);">'
@@ -10604,37 +11073,80 @@ function openCredModal(cid) {{
   document.getElementById('credModalId').value = cid||'';
   var isEdit = !!cid;
   document.getElementById('credModalTitle').textContent = isEdit ? '{T("Modifica credenziali")}' : '{T("Nuove credenziali")}';
-  document.getElementById('credModalPassRow').style.display = '';
   document.getElementById('credModalPassHint').style.display = isEdit ? 'inline' : 'none';
-  if(isEdit) {{
-    var c = CRED_SETS_DATA.find(function(x){{return x.id===cid;}});
-    document.getElementById('credModalName').value = c ? c.name : '';
-    document.getElementById('credModalUser').value = '';   // username not sent to client for security
-    document.getElementById('credModalPass').value = '';
-  }} else {{
-    document.getElementById('credModalName').value = '';
-    document.getElementById('credModalUser').value = '';
-    document.getElementById('credModalPass').value = '';
-  }}
+  document.getElementById('credModalKeyHint').style.display = isEdit ? 'inline' : 'none';
+  var c = isEdit ? CRED_SETS_DATA.find(function(x){{return x.id===cid;}}) : null;
+  document.getElementById('credModalName').value = c ? c.name : '';
+  document.getElementById('credModalUser').value = '';   // username not sent to client for security
+  document.getElementById('credModalPass').value = '';
+  document.getElementById('credModalKey').value = '';
+  document.getElementById('credModalKeyFile').value = '';
+  document.getElementById('credModalPassphrase').value = '';
+  var t = document.getElementById('credModalType');
+  t.value = c ? (c.type || 'password') : 'password';
+  t.disabled = isEdit;   // type is fixed once created
+  credModalTypeChanged();
+  var info = document.getElementById('credModalKeyInfo');
+  if(c && c.type === 'ssh_key') {{
+    document.getElementById('credModalFp').textContent = c.fingerprint || '';
+    document.getElementById('credModalPub').value = (c.public_key || '');
+    info.style.display = '';
+  }} else info.style.display = 'none';
   document.getElementById('credModal').classList.add('modal-show');
   setTimeout(function(){{document.getElementById('credModalName').focus();}},80);
 }}
-function closeCredModal() {{ document.getElementById('credModal').classList.remove('modal-show'); }}
+function closeCredModal() {{
+  document.getElementById('credModal').classList.remove('modal-show');
+  document.getElementById('credModalKey').value = '';
+  document.getElementById('credModalPassphrase').value = '';
+}}
+function credModalTypeChanged() {{
+  var isKey = document.getElementById('credModalType').value === 'ssh_key';
+  document.getElementById('credModalPassRow').style.display = isKey ? 'none' : '';
+  document.getElementById('credModalKeyRows').style.display = isKey ? '' : 'none';
+}}
+function credModalLoadKeyFile(input) {{
+  var f = input.files && input.files[0];
+  if(!f) return;
+  if(f.size > 16384) {{ alert('{T("File troppo grande per una chiave privata.")}'); input.value=''; return; }}
+  var rd = new FileReader();
+  rd.onload = function(){{ document.getElementById('credModalKey').value = rd.result; }};
+  rd.readAsText(f);
+}}
+function copyCredPub() {{
+  var el = document.getElementById('credModalPub');
+  el.select();
+  navigator.clipboard.writeText(el.value);
+}}
+function copyRevealText(id) {{
+  navigator.clipboard.writeText(document.getElementById(id).textContent);
+}}
 
 async function saveCredModal() {{
   var cid      = document.getElementById('credModalId').value;
+  var ctype    = document.getElementById('credModalType').value;
   var name     = document.getElementById('credModalName').value.trim();
   var username = document.getElementById('credModalUser').value.trim();
   var password = document.getElementById('credModalPass').value;
+  var pkey     = document.getElementById('credModalKey').value;
+  var phrase   = document.getElementById('credModalPassphrase').value;
   if(!name)     {{ alert('{T("Inserisci un nome per questo set di credenziali.")}'); return; }}
   if(!username) {{ alert('{T("Inserisci lo username SSH.")}'); return; }}
-  if(!cid && !password) {{ alert('{T("Inserisci la password SSH.")}'); return; }}
   var body = {{name:name, username:username}};
-  if(password) body.password = password;
+  if(ctype === 'ssh_key') {{
+    if(!cid && !pkey.trim()) {{ alert('{T("Incolla o carica una chiave privata.")}'); return; }}
+    if(pkey.trim()) body.private_key = pkey;
+    if(phrase) body.passphrase = phrase;
+    if(!cid) body.type = 'ssh_key';
+  }} else {{
+    if(!cid && !password) {{ alert('{T("Inserisci la password SSH.")}'); return; }}
+    if(password) body.password = password;
+  }}
   if(cid) body.id = cid;
   var url = cid ? '/api/creds/update' : '/api/creds/add';
   var r = await fetch(url, {{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}});
   var j = await r.json();
+  document.getElementById('credModalKey').value = '';
   if(j.ok) {{
     closeCredModal();
     window.location.reload();
@@ -10663,6 +11175,8 @@ function closeRevealModal() {{
   document.getElementById('revealModal').classList.remove('modal-show');
   document.getElementById('revealUser').textContent = '';
   document.getElementById('revealPass').textContent = '';
+  document.getElementById('revealFp').textContent = '';
+  document.getElementById('revealPub').textContent = '';
 }}
 async function doReveal() {{
   var cid  = document.getElementById('revealCredId').value;
@@ -10676,7 +11190,15 @@ async function doReveal() {{
   if(j.ok) {{
     errEl.style.display = 'none';
     document.getElementById('revealUser').textContent = j.username;
-    document.getElementById('revealPass').textContent = j.password;
+    var isKey = j.type === 'ssh_key';
+    document.getElementById('revealPassBox').style.display = isKey ? 'none' : '';
+    document.getElementById('revealKeyBox').style.display = isKey ? '' : 'none';
+    if(isKey) {{
+      document.getElementById('revealFp').textContent = j.fingerprint || '';
+      document.getElementById('revealPub').textContent = j.public_key || '';
+    }} else {{
+      document.getElementById('revealPass').textContent = j.password;
+    }}
     document.getElementById('revealInputArea').style.display = 'none';
     document.getElementById('revealResultArea').style.display = '';
   }} else {{
@@ -10705,6 +11227,14 @@ async function doReveal() {{
       <input type="text" id="credModalUser" placeholder="Username"
              style="width:100%;box-sizing:border-box;" autocomplete="off">
     </div>
+    <div style="margin-bottom:12px;">
+      <label style="font-size:10px;font-weight:700;color:var(--text2);display:block;
+             margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px;">{T("Tipo")}</label>
+      <select id="credModalType" onchange="credModalTypeChanged()" style="width:100%;box-sizing:border-box;">
+        <option value="password">{T("Password")}</option>
+        <option value="ssh_key">{T("Chiave SSH")}</option>
+      </select>
+    </div>
     <div id="credModalPassRow" style="margin-bottom:20px;">
       <label style="font-size:10px;font-weight:700;color:var(--text2);display:block;
              margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px;">
@@ -10714,6 +11244,35 @@ async function doReveal() {{
       </label>
       <input type="password" id="credModalPass" placeholder="{T('Password SSH')}"
              style="width:100%;box-sizing:border-box;" autocomplete="new-password">
+    </div>
+    <div id="credModalKeyRows" style="display:none;margin-bottom:20px;">
+      <div id="credModalKeyInfo" style="display:none;margin-bottom:12px;">
+        <label style="font-size:10px;font-weight:700;color:var(--text2);display:block;
+               margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px;">{T("Impronta chiave")}</label>
+        <code id="credModalFp" style="display:block;font-size:11px;font-family:var(--mono);word-break:break-all;
+              background:var(--bg3);border:1px solid var(--border2);border-radius:6px;padding:6px 8px;margin-bottom:8px;"></code>
+        <label style="font-size:10px;font-weight:700;color:var(--text2);display:block;
+               margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px;">{T("Chiave pubblica")}</label>
+        <div style="display:flex;gap:6px;align-items:flex-start;">
+          <textarea id="credModalPub" readonly rows="3" style="flex:1;box-sizing:border-box;font-family:var(--mono);font-size:10px;"></textarea>
+          <button class="btn" style="padding:3px 8px;font-size:10px;" onclick="copyCredPub()">⎘</button>
+        </div>
+        <div style="font-size:10px;color:var(--text3);margin-top:4px;">{T("Importa la chiave pubblica sul router: /user ssh-keys import public-key-file=... user=...")}</div>
+      </div>
+      <label style="font-size:10px;font-weight:700;color:var(--text2);display:block;
+             margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px;">
+        {T("Chiave privata")} *
+        <span id="credModalKeyHint" style="font-weight:400;text-transform:none;
+              color:var(--text3);letter-spacing:0;">{T("(vuoto = non cambiare)")}</span>
+      </label>
+      <textarea id="credModalKey" rows="6" spellcheck="false" autocomplete="off"
+                placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                style="width:100%;box-sizing:border-box;font-family:var(--mono);font-size:10px;"></textarea>
+      <input type="file" id="credModalKeyFile" onchange="credModalLoadKeyFile(this)" style="margin:6px 0 12px;font-size:11px;">
+      <label style="font-size:10px;font-weight:700;color:var(--text2);display:block;
+             margin-bottom:5px;text-transform:uppercase;letter-spacing:.6px;">{T("Passphrase (opzionale)")}</label>
+      <input type="password" id="credModalPassphrase" style="width:100%;box-sizing:border-box;" autocomplete="new-password">
+      <div style="font-size:10px;color:var(--text3);margin-top:6px;">{T("Una chiave senza passphrase e protetta solo dalla cifratura di questa applicazione.")}</div>
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end;">
       <button onclick="closeCredModal()" class="btn">{T("Annulla")}</button>
@@ -10755,14 +11314,27 @@ async function doReveal() {{
                   onclick="navigator.clipboard.writeText(document.getElementById('revealUser').textContent)">⎘</button>
         </div>
       </div>
-      <div style="margin-bottom:20px;">
+      <div id="revealPassBox" style="margin-bottom:20px;">
         <div style="font-size:10px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.6px;margin-bottom:4px;">{T("Password")}</div>
         <div style="display:flex;gap:6px;align-items:center;">
           <code id="revealPass" style="flex:1;background:var(--bg3);border:1px solid var(--border2);
                 border-radius:6px;padding:7px 10px;font-size:13px;color:var(--text);font-family:var(--mono);"></code>
           <button class="btn" style="padding:3px 8px;font-size:10px;"
-                  onclick="navigator.clipboard.writeText(document.getElementById('revealPass').textContent)">⎘</button>
+                  onclick="copyRevealText('revealPass')">⎘</button>
         </div>
+      </div>
+      <div id="revealKeyBox" style="margin-bottom:20px;display:none;">
+        <div style="font-size:10px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.6px;margin-bottom:4px;">{T("Impronta chiave")}</div>
+        <code id="revealFp" style="display:block;background:var(--bg3);border:1px solid var(--border2);
+              border-radius:6px;padding:7px 10px;font-size:12px;color:var(--text);font-family:var(--mono);word-break:break-all;margin-bottom:10px;"></code>
+        <div style="font-size:10px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.6px;margin-bottom:4px;">{T("Chiave pubblica")}</div>
+        <div style="display:flex;gap:6px;align-items:flex-start;">
+          <code id="revealPub" style="flex:1;background:var(--bg3);border:1px solid var(--border2);
+                border-radius:6px;padding:7px 10px;font-size:11px;color:var(--text);font-family:var(--mono);word-break:break-all;"></code>
+          <button class="btn" style="padding:3px 8px;font-size:10px;"
+                  onclick="copyRevealText('revealPub')">⎘</button>
+        </div>
+        <div style="font-size:10px;color:var(--text3);margin-top:6px;">{T("La chiave privata non viene mai mostrata.")}</div>
       </div>
       <div style="font-size:10px;color:var(--text3);margin-bottom:14px;">
         ! {T("Chiudi questa finestra appena hai copiato le credenziali.")}
@@ -10882,7 +11454,7 @@ async function doReveal() {{
             "custom":    T("Personalizzato"),
             "": "—"})
         cred_sets_js = json.dumps([
-            {"id": c["id"], "name": c["name"]}
+            {"id": c["id"], "name": _cred_label(c)}
             for c in CRED_SETS])
         groups_js = json.dumps(sorted({r.get("group","") for r in ROUTERS if r.get("group","")}))
 
@@ -11089,7 +11661,7 @@ dialog::backdrop{{background:rgba(0,0,0,.55);}}
       <label>Credenziali SSH &nbsp;<a href="/credentials" style="font-weight:400;text-transform:none;letter-spacing:0;font-size:10px;color:var(--accent);">Apri Credential Manager</a></label>
       <select id="dlgSiteCred">
         <option value="">-- Credenziali del singolo router --</option>
-        {"".join(f'<option value="{c["id"]}">{c["name"]}</option>' for c in CRED_SETS)}
+        {"".join(f'<option value="{c["id"]}">{_esc(_cred_label(c))}</option>' for c in CRED_SETS)}
       </select></div>
     <div id="dlgSiteMsg" class="dlg-msg"></div>
     <div class="dlg-actions">
@@ -11299,7 +11871,7 @@ async function saveSite(){{
   }}catch(e){{msg.textContent='Errore di rete: '+e;}}
 }}
 async function delSite(id){{
-  if(!confirm('Eliminare "'+((SD[id]&&SD[id].name)||id)+'"?'))return;
+  var _dn=((SD[id]&&SD[id].name)||id); if(!confirm(ROSM_LANG==='en' ? 'Delete "'+_dn+'"?' : 'Eliminare "'+_dn+'"?'))return;
   try{{
     var r=await fetch('/api/sites/remove',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{id:id}})}});
     var j=await r.json();if(!j.ok){{alert('Errore');return;}}
@@ -12003,9 +12575,18 @@ function topoSavePos() {{
 """, session=session, page_key="topology")
 
 
-    def _json(self, data):
+    def _json(self, data, status=200):
+        if LANGUAGE != "it":
+            def _tr(o):
+                if isinstance(o, dict):
+                    return {k: (T(v) if k in ("msg", "error") and isinstance(v, str)
+                                else _tr(v)) for k, v in o.items()}
+                if isinstance(o, list):
+                    return [_tr(i) for i in o]
+                return o
+            data = _tr(data)
         body = json.dumps(data).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -12024,7 +12605,7 @@ function topoSavePos() {{
         offline = total - online
 
         # Credential sets for the device credentials modal (name only, no passwords)
-        cred_sets_js = json.dumps([{"id": c["id"], "name": c["name"]} for c in CRED_SETS])
+        cred_sets_js = json.dumps([{"id": c["id"], "name": _cred_label(c)} for c in CRED_SETS])
 
         # In-app tour overlay (injected when ?tour=2 is in the URL)
         _qs_main = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -12726,7 +13307,7 @@ async function saveCredsModal() {{
     def render_discovery_page(self, session=None):
         devices_js = json.dumps({ip: {"group": d.get("group",""), "tags": d.get("tags",[])}
                                   for ip, d in DEVICES.items()})
-        disc_cred_sets_js = json.dumps([{"id": c["id"], "name": c["name"], "username": _cred_set_username(c)} for c in CRED_SETS])
+        disc_cred_sets_js = json.dumps([{"id": c["id"], "name": _cred_label(c), "username": _cred_set_username(c)} for c in CRED_SETS])
         sites_for_disc_js = json.dumps([
             {"id": sid, "name": s.get("name", sid)}
             for sid, s in sorted(SITES.items(), key=lambda x: x[1].get("name", ""))
@@ -13190,6 +13771,15 @@ function discSort(col) {{
 .result-ip {{ color: var(--accent2); min-width: 110px; font-weight: 600; }}
 .result-name {{ color: var(--text2); min-width: 160px; }}
 .result-msg {{ color: var(--text3); font-size: 10px; flex: 1; }}
+.up-live {{ border:1px solid var(--border); border-radius:8px; background:var(--bg2); padding:10px 14px; }}
+.up-kpis {{ display:flex; gap:22px; align-items:flex-end; flex-wrap:wrap; margin-bottom:8px; }}
+.up-kpis .n {{ font-size:18px; font-weight:700; color:var(--text2); }}
+.up-kpis .l {{ font-size:10px; color:var(--text2); text-transform:uppercase; letter-spacing:.04em; }}
+.up-chip {{ font-family:var(--mono); font-size:10px; padding:2px 8px; border-radius:10px; border:1px solid var(--border2); color:var(--text2); }}
+.up-chip.s-running {{ color:var(--accent); border-color:var(--accent); }}
+.up-chip.s-queued {{ color:var(--yellow); border-color:var(--yellow); opacity:.8; }}
+.up-chip.s-ok {{ color:var(--green); border-color:var(--green); }}
+.up-chip.s-failed {{ color:var(--red); border-color:var(--red); }}
 .result-ok   {{ color: var(--green); }}
 .result-fail {{ color: var(--red); }}
 </style>
@@ -13235,7 +13825,7 @@ function discSort(col) {{
       </div>
       <select id="upCredPicker" style="width:100%;box-sizing:border-box;font-size:12px;margin-bottom:4px;">
         <option value="">— {T("Automatico: usa le credenziali del sito o del router")} —</option>
-        {chr(10).join(f'        <option value="{c["id"]}">{c["name"]}</option>' for c in CRED_SETS)}
+                {chr(10).join(f'        <option value="{c["id"]}">{_esc(_cred_label(c))}</option>' for c in CRED_SETS)}
       </select>
       {"" if CRED_SETS else f'<div style="font-size:10px;color:var(--text3);font-style:italic;margin-bottom:4px;">{T("Nessun set credenziali configurato.")} <a href="/credentials" style="color:var(--accent);">{T("Creane uno nel Credential Manager")} →</a></div>'}
     </div>
@@ -13260,10 +13850,19 @@ function discSort(col) {{
     </div>
 
     <div style="display:none;" id="upProgressWrap">
-      <div style="background:var(--bg3);border-radius:6px;height:7px;overflow:hidden;margin-bottom:6px;">
-        <div id="upBar" style="height:100%;width:0%;background:var(--accent);border-radius:6px;transition:width .3s;"></div>
+      <div class="up-live">
+        <div class="up-kpis">
+          <div><div class="n" id="upKpiRun" style="color:var(--accent);">0</div><div class="l">{"Active" if LANGUAGE == "en" else "Attivi"}</div></div>
+          <div><div class="n" id="upKpiQueued" style="color:var(--yellow);">0</div><div class="l">{"Queued" if LANGUAGE == "en" else "In coda"}</div></div>
+          <div><div class="n" id="upKpiDone">0</div><div class="l">{"Done" if LANGUAGE == "en" else "Completati"}</div></div>
+          <div><div class="n" id="upKpiFail" style="color:var(--red);">0</div><div class="l">{"Failed" if LANGUAGE == "en" else "Falliti"}</div></div>
+        </div>
+        <div style="background:var(--bg3);border-radius:6px;height:5px;overflow:hidden;margin-bottom:8px;">
+          <div id="upBar" style="height:100%;width:0%;background:var(--accent);border-radius:6px;transition:width .4s;"></div>
+        </div>
+        <div id="upChips" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
       </div>
-      <div id="upMsg" style="font-size:11px;color:var(--text2);"></div>
+      <div id="upMsg" style="font-size:11px;color:var(--text2);margin-top:6px;"></div>
     </div>
 
     <div class="result-list" id="resultList"></div>
@@ -13398,6 +13997,7 @@ async function startUploadImport() {{
   stat.textContent = '';
   wrap.style.display = 'block';
   bar.style.width = '0%';
+  msg.style.color = 'var(--text2)';
   msg.textContent = 'Invio richiesta…';
   rlist.innerHTML = '';
   rlist.classList.add('visible');
@@ -13422,25 +14022,54 @@ async function startUploadImport() {{
   }}
 }}
 
+const UP_STEP = {{
+  connecting: '{"connecting" if LANGUAGE == "en" else "connessione"}',
+  uploading:  '{"uploading" if LANGUAGE == "en" else "caricamento"}',
+  importing:  '{"running script" if LANGUAGE == "en" else "esecuzione script"}'
+}};
+function _upEsc(t) {{
+  return String(t == null ? '' : t).replace(/[&<>"]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c]));
+}}
+
 function pollJob(job_id, total, bar, msg, btn, rlist) {{
   clearTimeout(_pollTimer);
   _pollTimer = setTimeout(async () => {{
-    const j = await fetch('/api/job?id=' + job_id).then(r => r.json());
-    const pct = total > 0 ? Math.round(j.done / total * 100) : 0;
-    bar.style.width = pct + '%';
-    const ok   = j.results.filter(r => r.ok).length;
-    const fail = j.results.filter(r => !r.ok).length;
-    msg.textContent = j.done + ' / ' + total + '  OK ' + ok + '  x ' + fail;
+    let j;
+    try {{
+      j = await fetch('/api/job?id=' + job_id, {{cache: 'no-store'}}).then(r => r.json());
+    }} catch (e) {{
+      msg.textContent = 'x ' + e;
+      btn.disabled = false;
+      return;
+    }}
+    const hosts = j.hosts || {{}};
+    const ips = Object.keys(hosts);
+    const cnt = {{queued: 0, running: 0, ok: 0, failed: 0}};
+    ips.forEach(ip => {{ cnt[hosts[ip].state] = (cnt[hosts[ip].state] || 0) + 1; }});
+    bar.style.width = (total > 0 ? Math.round(j.done / total * 100) : 0) + '%';
+    document.getElementById('upKpiRun').textContent    = cnt.running;
+    document.getElementById('upKpiQueued').textContent = cnt.queued;
+    document.getElementById('upKpiDone').textContent   = j.done + ' / ' + total;
+    document.getElementById('upKpiFail').textContent   = cnt.failed;
 
-    // Render results
+    const chips = document.getElementById('upChips');
+    chips.innerHTML = '';
+    ips.forEach(ip => {{
+      const h = hosts[ip];
+      const c = document.createElement('span');
+      c.className = 'up-chip s-' + h.state;
+      c.textContent = ip + (h.state === 'running' && h.step ? ' · ' + (UP_STEP[h.step] || h.step) : '');
+      c.title = (h.name || '') + (h.msg ? ' — ' + h.msg : '');
+      chips.appendChild(c);
+    }});
+
     rlist.innerHTML = j.results.map(r => {{
       const cls = r.ok ? 'result-ok' : 'result-fail';
-      const ico = r.ok ? 'OK' : 'x';
       return '<div class="result-item">'
-        + '<span class="' + cls + '">' + ico + '</span>'
-        + '<span class="result-ip">' + r.ip + '</span>'
-        + '<span class="result-name">' + (r.name || '—') + '</span>'
-        + '<span class="result-msg">' + (r.msg || '') + '</span>'
+        + '<span class="' + cls + '">' + (r.ok ? 'OK' : 'x') + '</span>'
+        + '<span class="result-ip">' + _upEsc(r.ip) + '</span>'
+        + '<span class="result-name">' + _upEsc(r.name || '—') + '</span>'
+        + '<span class="result-msg">' + _upEsc(r.msg || '') + '</span>'
         + '</div>';
     }}).join('');
 
@@ -13448,12 +14077,11 @@ function pollJob(job_id, total, bar, msg, btn, rlist) {{
       pollJob(job_id, total, bar, msg, btn, rlist);
     }} else {{
       btn.disabled = false;
-      msg.style.color = fail === 0 ? 'var(--green)' : 'var(--red)';
-      msg.textContent += '  — Completato';
+      msg.style.color = cnt.failed === 0 ? 'var(--green)' : 'var(--red)';
+      msg.textContent = '{"Completed" if LANGUAGE == "en" else "Completato"}: ' + cnt.ok + ' OK, ' + cnt.failed + ' {"failed" if LANGUAGE == "en" else "falliti"}';
     }}
   }}, 600);
-}}
-</script>
+}}</script>
 """, session=session, page_key="upload")
 
     def render_stats_page(self, session=None):
@@ -14106,6 +14734,7 @@ a.bar-link:hover .bar-label {{ color:var(--accent); }}
                 name = e.get("name", "")
                 msg  = e.get("msg", "")
                 if LANGUAGE != "it":
+                    msg = _translate_log_msg(msg)
                     for it_s, en_s in _T_EN.items():
                         if it_s != en_s and it_s in msg:
                             msg = msg.replace(it_s, en_s)
@@ -14337,6 +14966,17 @@ a.bar-link:hover .bar-label {{ color:var(--accent); }}
 .upg-res-row{{display:flex;align-items:center;gap:10px;padding:8px 14px;
   border-bottom:1px solid var(--border);font-size:11px;}}
 .upg-res-row:last-child{{border-bottom:none;}}
+.upg-live{{border:1px solid var(--border);border-radius:8px;background:var(--bg2);padding:10px 14px;margin-bottom:8px;}}
+.upg-live-kpis{{display:flex;gap:22px;align-items:flex-end;flex-wrap:wrap;margin-bottom:8px;}}
+.upg-live-kpis .n{{font-size:18px;font-weight:700;color:var(--text2);}}
+.upg-live-kpis .l{{font-size:10px;color:var(--text2);text-transform:uppercase;letter-spacing:.04em;}}
+.upg-live-bar{{background:var(--bg3);border-radius:6px;height:5px;overflow:hidden;margin-bottom:8px;}}
+.upg-live-bar>div{{height:100%;width:0%;background:var(--accent);transition:width .4s;}}
+.upg-chip{{font-family:var(--mono);font-size:10px;padding:2px 8px;border-radius:10px;border:1px solid var(--border2);color:var(--text2);}}
+.upg-chip.s-running{{color:var(--accent);border-color:var(--accent);}}
+.upg-chip.s-queued{{color:var(--yellow);border-color:var(--yellow);opacity:.8;}}
+.upg-chip.s-ok{{color:var(--green);border-color:var(--green);}}
+.upg-chip.s-failed{{color:var(--red);border-color:var(--red);}}
 .upg-res-dot{{width:8px;height:8px;border-radius:50%;background:var(--border2);flex-shrink:0;}}
 .upg-res-dot.update{{background:var(--yellow);}}
 .upg-res-ip{{color:var(--accent2);font-weight:700;font-family:var(--mono);min-width:115px;flex-shrink:0;}}
@@ -14390,7 +15030,7 @@ a.bar-link:hover .bar-label {{ color:var(--accent); }}
       </div>
       <select id="upgCredPicker" style="width:100%;box-sizing:border-box;font-size:12px;margin-bottom:4px;">
         <option value="">— {"Automatic: device / site credentials" if lang_en else "Automatico: credenziali dispositivo / sito"} —</option>
-        {chr(10).join(f'        <option value="{c["id"]}">{c["name"]}</option>' for c in CRED_SETS)}
+                {chr(10).join(f'        <option value="{c["id"]}">{_esc(_cred_label(c))}</option>' for c in CRED_SETS)}
       </select>
       {"" if CRED_SETS else f'<div style="font-size:10px;color:var(--text3);font-style:italic;margin-bottom:4px;">{"No credentials configured." if lang_en else "Nessuna credenziale configurata."} <a href="/credentials" style="color:var(--accent);">{"Create one" if lang_en else "Creane una"} →</a></div>'}
     </div>
@@ -14434,6 +15074,11 @@ a.bar-link:hover .bar-label {{ color:var(--accent); }}
                   style="background:var(--accent2);color:#fff;border-color:var(--accent2);">
             {"Download only" if lang_en else "Solo download"}
           </button>
+          <button class="btn" id="upgRebootBtn" onclick="upgRebootInstall()" disabled
+                  title="{"Installs an already downloaded update by rebooting the router" if lang_en else "Installa un aggiornamento già scaricato riavviando il router"}"
+                  style="background:var(--yellow);color:#fff;border-color:var(--yellow);">
+            {"Install only (reboot)" if lang_en else "Solo installa (riavvio)"}
+          </button>
           <button class="btn" id="upgInstallBtn" onclick="upgInstallOnline()" disabled
                   title="{"Needs “Check versions” to find updates first" if lang_en else "Richiede prima “Controlla versioni” per trovare aggiornamenti"}"
                   style="background:var(--red);color:#fff;border-color:var(--red);">
@@ -14446,6 +15091,17 @@ a.bar-link:hover .bar-label {{ color:var(--accent); }}
            "<strong>Attenzione:</strong> L'installazione riavvierà il router — le connessioni saranno interrotte."}
         </div>
         <!-- Terminal monitor -->
+        <!-- Live progress (updates automatically while an action runs) -->
+        <div id="upgLive" class="upg-live" style="display:none;">
+          <div class="upg-live-kpis">
+            <div><div class="n" id="upgKpiRun" style="color:var(--accent);">0</div><div class="l">{"Active" if lang_en else "Attivi"}</div></div>
+            <div><div class="n" id="upgKpiQueued" style="color:var(--yellow);">0</div><div class="l">{"Queued" if lang_en else "In coda"}</div></div>
+            <div><div class="n" id="upgKpiDone">0</div><div class="l">{"Done" if lang_en else "Completati"}</div></div>
+            <div><div class="n" id="upgKpiFail" style="color:var(--red);">0</div><div class="l">{"Failed" if lang_en else "Falliti"}</div></div>
+          </div>
+          <div class="upg-live-bar"><div id="upgLiveBar"></div></div>
+          <div id="upgLiveChips" style="display:flex;flex-wrap:wrap;gap:5px;"></div>
+        </div>
         <div id="upgTermWrap">
           <div id="upgTerminal" style="
             background:#0d1117;border-radius:6px;
@@ -14637,7 +15293,10 @@ async function upgCheckOnline() {{
   if(!ips.length){{alert('{"Select at least one router." if lang_en else "Seleziona almeno un router."}');return;}}
   checkBtn.disabled=true;
   document.getElementById('upgInstallBtn').disabled=true;
+  document.getElementById('upgRebootBtn').disabled=true;
   document.getElementById('upgDownloadBtn').disabled=true;
+  _upgHostSeen={{}};
+  document.getElementById('upgLive').style.display='none';
   var terminal=document.getElementById('upgTerminal');
   var rl=document.getElementById('upgOnlineResults');
   terminal.innerHTML='';
@@ -14664,7 +15323,8 @@ function _upgPollCheckJob(job_id, total, seen, checkBtn) {{
   clearTimeout(_upgCheckPoll);
   _upgCheckPoll=setTimeout(async function(){{
     try {{
-      var j=await fetch('/api/job?id='+job_id).then(r=>r.json());
+      var j=await fetch('/api/job?id='+job_id,{{cache:'no-store'}}).then(r=>r.json());
+      _upgRenderLive(j, true);
       var newRows=j.results.slice(seen);
       newRows.forEach(function(row){{
         _upgCheckRes.push(row);
@@ -14692,6 +15352,7 @@ function _upgPollCheckJob(job_id, total, seen, checkBtn) {{
           +'  OK '+ok+'  x '+fail, hasUpd?'#d29922':'#3fb950');
         checkBtn.disabled=false;
         document.getElementById('upgInstallBtn').disabled=(hasUpd===0);
+        document.getElementById('upgRebootBtn').disabled=(hasUpd===0);
         document.getElementById('upgDownloadBtn').disabled=(hasUpd===0);
         // Show results list
         var rl=document.getElementById('upgOnlineResults');
@@ -14723,81 +15384,152 @@ function _upgPollCheckJob(job_id, total, seen, checkBtn) {{
   }},700);
 }}
 
-async function upgDownloadOnly() {{
-  var ips=upgGetIPs();
-  if(!ips.length){{alert('{"Select at least one router." if lang_en else "Seleziona almeno un router."}');return;}}
-  if(!confirm('{"Download updates on selected routers (no reboot)?" if lang_en else "Scaricare gli aggiornamenti sui router selezionati (senza riavvio)?"}'))return;
-  document.getElementById('upgDownloadBtn').disabled=true;
-  document.getElementById('upgInstallBtn').disabled=true;
-  document.getElementById('upgCheckBtn').disabled=true;
-  document.getElementById('upgTerminal').innerHTML='';
-  upgTermLine('{"Downloading updates (no install)…" if lang_en else "Download aggiornamenti (senza installazione)…"}','#79c0ff');
-  var fd=new URLSearchParams();
-  fd.append('ips',ips.join(','));
-  fd.append('cred_id',_upgGetCred());
-  fd.append('channel',_upgGetChannel());
-  try {{
-    var r=await fetch('/api/ros-download',{{method:'POST',body:fd}});
-    var d=await r.json();
-    document.getElementById('upgDownloadBtn').disabled=false;
-    document.getElementById('upgCheckBtn').disabled=false;
-    if(!d.ok){{upgTermLine('x '+d.msg,'#f85149');return;}}
-    upgTermLine('{"Download complete. Ready to install." if lang_en else "Download completato. Pronto per installazione."}','#3fb950');
-    var rl=document.getElementById('upgOnlineResults');
-    rl.style.display='block';
-    rl.innerHTML=d.results.map(function(row){{
-      var cls=row.ok?'ok':'fail';
-      return '<div class="upg-res-row">'
-        +'<span class="upg-res-dot'+(row.ok?' update':'')+'"></span>'
-        +'<span class="upg-res-ip">'+row.ip+'</span>'
-        +'<span class="upg-res-name">'+(row.name||'—')+'</span>'
-        +'<span class="upg-res-ver '+cls+'">'+(row.msg||'')+'</span></div>';
-    }}).join('');
-    document.getElementById('upgInstallBtn').disabled=false;
-  }} catch(e) {{
-    document.getElementById('upgDownloadBtn').disabled=false;
-    document.getElementById('upgCheckBtn').disabled=false;
-    upgTermLine('x '+e,'#f85149');
+var _upgRetryIPs=[];
+function upgRenderResults(results, action) {{
+  var rl=document.getElementById('upgOnlineResults');
+  rl.style.display='block';
+  var failed=results.filter(function(r){{return !r.ok;}});
+  _upgRetryIPs=failed.map(function(r){{return r.ip;}});
+  var html=results.map(function(row){{
+    return '<div class="upg-res-row">'
+      +'<span class="upg-res-dot'+(row.ok?' update':'')+'"></span>'
+      +'<span class="upg-res-ip">'+row.ip+'</span>'
+      +'<span class="upg-res-name">'+(row.name||'—')+'</span>'
+      +'<span class="upg-res-ver '+(row.ok?'ok':'fail')+'">'+(row.msg||'')+'</span></div>';
+  }}).join('');
+  if(failed.length){{
+    html='<div class="upg-res-row" style="justify-content:space-between;background:var(--bg3);">'
+      +'<span>'+failed.length+' / '+results.length+' {"failed" if lang_en else "falliti"}</span>'
+      +'<button class="btn" data-a="'+action+'" onclick="upgRetryFailed(this.dataset.a)">{"Retry failed" if lang_en else "Riprova falliti"} ('+failed.length+')</button></div>'+html;
+    upgTermLine(failed.length+' {"host(s) failed — use Retry failed to run again on only those." if lang_en else "host falliti — usa Riprova falliti per ripetere solo su quelli."}','#d29922');
   }}
+  rl.innerHTML=html;
+}}
+function upgRetryFailed(action) {{
+  document.querySelectorAll('.upg-check').forEach(function(cb){{
+    cb.checked=_upgRetryIPs.indexOf(cb.dataset.ip)>=0;
+  }});
+  upgCount();
+  upgRunAction(action);
 }}
 
-async function upgInstallOnline() {{
+var _upgPoll=null, _upgHostSeen={{}};
+var UPG_STEP={{
+  connecting:'{"connecting" if lang_en else "connessione"}',
+  checking:'{"checking" if lang_en else "verifica"}',
+  downloading:'{"downloading" if lang_en else "download"}',
+  installing:'{"installing" if lang_en else "installazione"}',
+  rebooting:'{"rebooting" if lang_en else "riavvio"}'
+}};
+var UPG_CFG={{
+  download:{{url:'/api/ros-download',
+    confirm:'{"Download updates on selected routers (no reboot)?" if lang_en else "Scaricare gli aggiornamenti sui router selezionati (senza riavvio)?"}',
+    start:'{"Downloading updates (no install)…" if lang_en else "Download aggiornamenti (senza installazione)…"}',
+    done:'{"Download finished." if lang_en else "Download terminato."}'}},
+  reboot:{{url:'/api/ros-reboot',
+    confirm:'{"Reboot the selected routers to install the downloaded update?" if lang_en else "Riavviare i router selezionati per installare gli aggiornamenti scaricati?"}',
+    start:'{"Installing downloaded update (reboot)…" if lang_en else "Installazione aggiornamento scaricato (riavvio)…"}',
+    done:'{"Install finished — routers rebooting." if lang_en else "Installazione terminata — i router si riavviano."}'}},
+  install:{{url:'/api/ros-install',
+    confirm:'{"Install updates and reboot the selected routers?" if lang_en else "Installare gli aggiornamenti e riavviare i router selezionati?"}',
+    start:'{"Downloading and installing…" if lang_en else "Download e installazione in corso…"}',
+    done:'{"Install finished — routers rebooting." if lang_en else "Installazione terminata — i router si riavviano."}'}}
+}};
+function _upgBtnsDisabled(v) {{
+  ['upgRebootBtn','upgInstallBtn','upgDownloadBtn','upgCheckBtn'].forEach(function(b){{
+    document.getElementById(b).disabled=v;
+  }});
+}}
+function _upgEsc(t) {{
+  return String(t).replace(/[&<>"]/g,function(c){{return {{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}}[c];}});
+}}
+async function upgRunAction(action) {{
+  var cfg=UPG_CFG[action];
   var ips=upgGetIPs();
-  if(!ips.length){{alert('! {T("Seleziona almeno un router.")}');return;}}
-  if(!confirm('{"Install updates and reboot the selected routers?" if lang_en else "Installare gli aggiornamenti e riavviare i router selezionati?"}'))return;
-  document.getElementById('upgInstallBtn').disabled=true;
-  document.getElementById('upgDownloadBtn').disabled=true;
-  document.getElementById('upgCheckBtn').disabled=true;
+  if(!ips.length){{alert('{"Select at least one router." if lang_en else "Seleziona almeno un router."}');return;}}
+  if(!confirm(cfg.confirm))return;
+  _upgBtnsDisabled(true);
+  _upgHostSeen={{}};
   document.getElementById('upgTerminal').innerHTML='';
-  upgTermLine('{"Downloading and installing…" if lang_en else "Download e installazione in corso…"}','#79c0ff');
+  var rl=document.getElementById('upgOnlineResults');
+  rl.style.display='none'; rl.innerHTML='';
+  document.getElementById('upgLive').style.display='none';
+  upgTermLine(cfg.start,'#79c0ff');
   var fd=new URLSearchParams();
   fd.append('ips',ips.join(','));
   fd.append('cred_id',_upgGetCred());
   fd.append('channel',_upgGetChannel());
   try {{
-    var r=await fetch('/api/ros-install',{{method:'POST',body:fd}});
+    var r=await fetch(cfg.url,{{method:'POST',body:fd}});
     var d=await r.json();
-    document.getElementById('upgInstallBtn').disabled=false;
-    document.getElementById('upgDownloadBtn').disabled=false;
-    document.getElementById('upgCheckBtn').disabled=false;
-    if(!d.ok){{upgTermLine('x '+d.msg,'#f85149');return;}}
-    upgTermLine('{"Install complete — routers rebooting." if lang_en else "Installazione avviata — i router si riavvieranno."}','#3fb950');
-    var rl=document.getElementById('upgOnlineResults');
-    rl.style.display='block';
-    rl.innerHTML=d.results.map(function(row){{
-      var cls=row.ok?'ok':'fail';
-      return '<div class="upg-res-row">'
-        +'<span class="upg-res-dot'+(row.ok?' update':'')+'"></span>'
-        +'<span class="upg-res-ip">'+row.ip+'</span>'
-        +'<span class="upg-res-name">'+(row.name||'—')+'</span>'
-        +'<span class="upg-res-ver '+cls+'">'+(row.msg||'')+'</span></div>';
-    }}).join('');
+    if(!d.ok){{upgTermLine('x '+d.msg,'#f85149');_upgBtnsDisabled(false);return;}}
+    _upgPollAction(d.job_id, action);
   }} catch(e) {{
-    document.getElementById('upgInstallBtn').disabled=false;
-    document.getElementById('upgDownloadBtn').disabled=false;
-    document.getElementById('upgCheckBtn').disabled=false;
     upgTermLine('x '+e,'#f85149');
+    _upgBtnsDisabled(false);
   }}
+}}
+function upgDownloadOnly()  {{ return upgRunAction('download'); }}
+function upgRebootInstall() {{ return upgRunAction('reboot'); }}
+function upgInstallOnline() {{ return upgRunAction('install'); }}
+
+function _upgPollAction(jid, action) {{
+  clearTimeout(_upgPoll);
+  _upgPoll=setTimeout(async function(){{
+    try {{
+      var j=await fetch('/api/job?id='+jid,{{cache:'no-store'}}).then(function(r){{return r.json();}});
+      if(!j.total){{upgTermLine('x {"Job not found." if lang_en else "Job non trovato."}','#f85149');_upgBtnsDisabled(false);return;}}
+      _upgRenderLive(j);
+      if(j.done<j.total){{_upgPollAction(jid, action);return;}}
+      _upgFinish(j, action);
+    }} catch(e) {{
+      upgTermLine('x Poll error: '+e,'#f85149');
+      _upgBtnsDisabled(false);
+    }}
+  }},700);
+}}
+
+function _upgRenderLive(j, quiet) {{
+  var hosts=j.hosts||{{}};
+  var ips=Object.keys(hosts);
+  var cnt={{queued:0,running:0,ok:0,failed:0}};
+  ips.forEach(function(ip){{
+    var h=hosts[ip];
+    cnt[h.state]=(cnt[h.state]||0)+1;
+    var key=h.state+':'+h.step;
+    if(_upgHostSeen[ip]===key) return;
+    _upgHostSeen[ip]=key;
+    var nm=ip+(h.name?' ('+_upgEsc(h.name)+')':'');
+    if(h.state==='running')     upgTermLine(nm+' — '+(UPG_STEP[h.step]||h.step)+'…','#79c0ff');
+    else if(quiet) return;
+    else if(h.state==='ok')     upgTermLine('OK '+nm+' — '+_upgEsc(h.msg||''),'#3fb950');
+    else if(h.state==='failed') upgTermLine('x '+nm+' — '+_upgEsc(h.msg||''),'#f85149');
+  }});
+  document.getElementById('upgLive').style.display='block';
+  document.getElementById('upgKpiRun').textContent=cnt.running;
+  document.getElementById('upgKpiQueued').textContent=cnt.queued;
+  document.getElementById('upgKpiDone').textContent=j.done+' / '+j.total;
+  document.getElementById('upgKpiFail').textContent=cnt.failed;
+  document.getElementById('upgLiveBar').style.width=(j.total?Math.round(100*j.done/j.total):0)+'%';
+  var chips=document.getElementById('upgLiveChips');
+  chips.innerHTML='';
+  ips.forEach(function(ip){{
+    var h=hosts[ip];
+    var c=document.createElement('span');
+    c.className='upg-chip s-'+h.state;
+    c.textContent=ip+(h.state==='running'&&h.step?' · '+(UPG_STEP[h.step]||h.step):'');
+    c.title=(h.name||'')+(h.msg?' — '+h.msg:'');
+    chips.appendChild(c);
+  }});
+}}
+
+function _upgFinish(j, action) {{
+  _upgBtnsDisabled(false);
+  var ok=j.results.filter(function(r){{return r.ok;}}).length;
+  var fail=j.results.length-ok;
+  upgTermLine('─────────────────────────────────────────','#484f58');
+  upgTermLine(UPG_CFG[action].done+'  OK '+ok+'  x '+fail, fail?'#d29922':'#3fb950');
+  upgRenderResults(j.results, action);
 }}
 
 // ── Tab 2: .npk upload ──────────────────────────────────────────
@@ -15328,7 +16060,13 @@ window._rosmDbgDeactivate=async function(){{
             key=lambda x: -len(x[0])
         )
         for it_str, en_str in pairs:
-            html = html.replace(it_str, en_str)
+            if it_str.isalnum():
+                # Single words must not match inside identifiers or other words
+                # (e.g. "Data" in FormData, "Crea" in "Create").
+                html = re.sub(r"(?<!\w)" + re.escape(it_str) + r"(?!\w)",
+                              lambda _m, _e=en_str: _e, html)
+            else:
+                html = html.replace(it_str, en_str)
         return html
 
     def respond(self, html: str) -> None:
@@ -15364,7 +16102,7 @@ def _kill_existing_instance():
             if p != my_pid:
                 try:
                     os.kill(int(p), signal.SIGTERM)
-                    print(f"ROSM — istanza precedente terminata (PID {p}), riavvio...")
+                    print(f"ROSM — {T('istanza precedente terminata')} (PID {p}), {T('riavvio...')}")
                     killed = True
                 except ProcessLookupError:
                     pass
